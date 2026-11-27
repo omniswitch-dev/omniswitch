@@ -723,6 +723,13 @@ func (h *Handler) forwardToTarget(w http.ResponseWriter, r *http.Request, tgt *t
 	}
 	defer response.Body.Close()
 	for key, values := range response.Header {
+		switch key {
+		case "X-Ratelimit-Limit-Requests", "X-Ratelimit-Remaining-Requests", "X-Ratelimit-Reset-Requests":
+			// Gateway quota headers describe the caller's own allowance.
+			if w.Header().Get(key) != "" {
+				continue
+			}
+		}
 		for _, value := range values {
 			w.Header().Add(key, value)
 		}

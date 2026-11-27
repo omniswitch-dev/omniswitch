@@ -129,14 +129,18 @@ func TestRateLimiterRetryAfterReflectsLowerQuota(t *testing.T) {
 		quota      string
 		status     int
 		retryAfter string
+		limit      string
+		remaining  string
+		resetAfter string
 	}{
-		{0, "", http.StatusNoContent, ""},
-		{500 * time.Millisecond, "", http.StatusNoContent, ""},
-		{1500 * time.Millisecond, "", http.StatusNoContent, ""},
-		{1600 * time.Millisecond, "1", http.StatusTooManyRequests, "2"},
-		{2500 * time.Millisecond, "1", http.StatusTooManyRequests, "1"},
-		{3500 * time.Millisecond, "1", http.StatusNoContent, ""},
-		{3500 * time.Millisecond, "1", http.StatusTooManyRequests, "2"},
+		{0, "", http.StatusNoContent, "", "3", "2", "2s"},
+		{500 * time.Millisecond, "", http.StatusNoContent, "", "3", "1", "2s"},
+		{1500 * time.Millisecond, "", http.StatusNoContent, "", "3", "0", "2s"},
+		{1500 * time.Millisecond, "", http.StatusTooManyRequests, "1", "3", "0", "2s"},
+		{1600 * time.Millisecond, "1", http.StatusTooManyRequests, "2", "1", "0", "1.9s"},
+		{2500 * time.Millisecond, "1", http.StatusTooManyRequests, "1", "1", "0", "1s"},
+		{3500 * time.Millisecond, "1", http.StatusNoContent, "", "1", "0", "2s"},
+		{3500 * time.Millisecond, "1", http.StatusTooManyRequests, "2", "1", "0", "2s"},
 	} {
 		now = start.Add(step.elapsed)
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
@@ -146,6 +150,49 @@ func TestRateLimiterRetryAfterReflectsLowerQuota(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		if retryAfter := rec.Header().Get("Retry-After"); rec.Code != step.status || retryAfter != step.retryAfter {
 			t.Fatalf("at %s: status/Retry-After = %d/%q, want %d/%q", step.elapsed, rec.Code, retryAfter, step.status, step.retryAfter)
+		}
+		if limit, remaining, reset := rec.Header().Get(rateLimitRequestsHeader), rec.Header().Get(rateLimitRemainingHeader), rec.Header().Get(rateLimitResetHeader); limit != step.limit || remaining != step.remaining || reset != step.resetAfter {
+			t.Fatalf("at %s: limit/remaining/reset = %s/%s/%s, want %s/%s/%s", step.elapsed, limit, remaining, reset, step.limit, step.remaining, step.resetAfter)
+		}
+	}
+}
+
+func TestRateLimiterPreservesLegacyBackend(t *testing.T) {
+	backend := rateLimitBackendFunc(func(context.Context, string, int, time.Duration) (bool, time.Duration, error) {
+		return false, 1500 * time.Millisecond, nil
+	})
+	handler := NewRateLimiterWithBackend(10, time.Minute, backend, false).Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("legacy backend denied the request")
+	}))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	if recorder.Code != http.StatusTooManyRequests || recorder.Header().Get("Retry-After") != "2" {
+		t.Fatalf("status/Retry-After = %d/%q, want 429/2", recorder.Code, recorder.Header().Get("Retry-After"))
+	}
+	for _, header := range []string{rateLimitRequestsHeader, rateLimitRemainingHeader, rateLimitResetHeader} {
+		if got := recorder.Header().Get(header); got != "" {
+			t.Errorf("%s = %q, want absent for a legacy backend", header, got)
+		}
+	}
+}
+
+func TestRateLimiterExposesHeadersToAllowedBrowser(t *testing.T) {
+	const origin = "https://app.example"
+	limiter := NewRateLimiter(1, time.Minute)
+	handler := CORSMiddlewareWithOrigins([]string{origin}, limiter.Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Origin", origin)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	if got := recorder.Header().Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("allowed origin = %q, want %q", got, origin)
+	}
+	exposed := strings.ToLower(recorder.Header().Get("Access-Control-Expose-Headers"))
+	for _, header := range []string{rateLimitRequestsHeader, rateLimitRemainingHeader, rateLimitResetHeader, "Retry-After"} {
+		if !strings.Contains(exposed, strings.ToLower(header)) {
+			t.Errorf("%s missing from exposed headers %q", header, exposed)
 		}
 	}
 }

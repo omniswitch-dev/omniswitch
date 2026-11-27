@@ -16,6 +16,7 @@ type RedisRateLimitBackend struct {
 	client *redis.Client
 	prefix string
 	script *redis.Script
+	now    func() time.Time
 }
 
 func NewRedisRateLimitBackend(redisURL, prefix string) (*RedisRateLimitBackend, error) {
@@ -30,34 +31,48 @@ func NewRedisRateLimitBackend(redisURL, prefix string) (*RedisRateLimitBackend, 
 	return &RedisRateLimitBackend{
 		client: redis.NewClient(options),
 		prefix: prefix,
+		now:    time.Now,
 		script: redis.NewScript(`
 local count = redis.call('INCR', KEYS[1])
 if count == 1 then
   redis.call('PEXPIRE', KEYS[1], ARGV[1])
 end
-local ttl = redis.call('PTTL', KEYS[1])
-if count > tonumber(ARGV[2]) then
-  return {0, ttl}
-end
-return {1, ttl}`),
+return count`),
 	}, nil
 }
 
 func (backend *RedisRateLimitBackend) Allow(ctx context.Context, key string, limit int, interval time.Duration) (bool, time.Duration, error) {
+	decision, err := backend.rateLimitDecision(ctx, key, limit, interval)
+	return decision.allowed, decision.resetAfter, err
+}
+
+func (backend *RedisRateLimitBackend) rateLimitDecision(ctx context.Context, key string, limit int, interval time.Duration) (rateLimitDecision, error) {
 	if limit <= 0 || interval <= 0 {
-		return true, 0, nil
+		return rateLimitDecision{allowed: true}, nil
 	}
 	intervalMilliseconds := max(int64(1), interval.Milliseconds())
-	window := time.Now().UTC().UnixMilli() / intervalMilliseconds
+	window := backend.now().UnixMilli() / intervalMilliseconds
 	redisKey := fmt.Sprintf("%s:%d:%s", backend.prefix, window, key)
-	values, err := backend.script.Run(ctx, backend.client, []string{redisKey}, intervalMilliseconds, limit).Int64Slice()
+	count, err := backend.script.Run(ctx, backend.client, []string{redisKey}, intervalMilliseconds).Int64()
 	if err != nil {
-		return false, 0, fmt.Errorf("run Redis rate-limit script: %w", err)
+		return rateLimitDecision{}, fmt.Errorf("run Redis rate-limit script: %w", err)
 	}
-	if len(values) != 2 {
-		return false, 0, fmt.Errorf("invalid Redis rate-limit script result")
+	if count <= 0 {
+		return rateLimitDecision{}, fmt.Errorf("invalid Redis rate-limit script result")
 	}
-	return values[0] == 1, time.Duration(values[1]) * time.Millisecond, nil
+	// Redis TTL only controls cleanup. The next request is counted against a
+	// fresh key at the wall-clock boundary, even if the old key still exists.
+	resetAt := time.UnixMilli((window + 1) * intervalMilliseconds)
+	resetAfter := max(0, resetAt.Sub(backend.now()))
+	decision := rateLimitDecision{
+		allowed:    count <= int64(limit),
+		remaining:  int(max(0, int64(limit)-count)),
+		resetAfter: resetAfter,
+	}
+	if !decision.allowed {
+		decision.retryAfter = resetAfter
+	}
+	return decision, nil
 }
 
 // Ping verifies that Redis is reachable before the gateway starts serving
