@@ -91,6 +91,65 @@ func ledgerIdle(h *Handler) (bool, string) {
 
 const pricedChatBody = `{"model":"gpt-4o-mini","max_tokens":1000,"messages":[{"role":"user","content":"hello"}]}`
 
+func TestBudgetPricesProviderAccounts(t *testing.T) {
+	const alias = "@openai-account"
+	const model = "gpt-4o-mini"
+	usage := provider.Usage{PromptTokens: 10, CompletionTokens: 1000, TotalTokens: 1010}
+	baseCost := provider.EstimateCost("openai", model, usage)
+	if baseCost <= 0 {
+		t.Fatal("test requires a positive catalog price")
+	}
+	legacyRoute := router.Route{Provider: "unpriced", Fallbacks: []string{alias}}
+	tests := []struct {
+		name             string
+		model            string
+		hint             string
+		route            router.Route
+		allowedProviders []string
+		wantStatus       int
+	}{
+		{name: "discovered model", model: alias + "/" + model, wantStatus: http.StatusPaymentRequired},
+		{name: "explicit account", model: model, hint: alias, allowedProviders: []string{alias}, wantStatus: http.StatusPaymentRequired},
+		{name: "configured account", model: model, route: router.Route{Provider: alias}, wantStatus: http.StatusPaymentRequired},
+		{name: "legacy fallback account", model: model, route: legacyRoute, wantStatus: http.StatusPaymentRequired},
+		{name: "prohibited fallback account", model: model, route: legacyRoute, allowedProviders: []string{"unpriced"}, wantStatus: http.StatusOK},
+		{name: "direct route skips fallback account", model: model, route: router.Route{Strategy: router.StrategyDirect, Provider: "unpriced", Fallbacks: []string{alias}}, wantStatus: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st := newGatewayTestStore(t)
+			const key = "sk-account-budget"
+			insertBudgetKey(t, st, key, store.APIKey{BudgetUSD: baseCost / 2, AllowedProviders: tt.allowedProviders})
+			var accountCalls atomic.Int64
+			registry := provider.NewRegistry()
+			registry.Register(provider.NewAlias(alias, pricedProvider{calls: &accountCalls, usage: usage}))
+			if tt.route.Provider == "unpriced" {
+				registry.Register(gatewayProvider{name: "unpriced", model: "unpriced-model"})
+			}
+			rt := router.New(registry)
+			if tt.route.Provider != "" {
+				rt.SetRoute(tt.model, tt.route)
+			}
+			handler := New(registry, rt, st, nil)
+			chain := NewAuthMiddleware(st, true).Wrap(http.HandlerFunc(handler.ChatCompletions))
+			body := strings.Replace(pricedChatBody, model, tt.model, 1)
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+key)
+			if tt.hint != "" {
+				req.Header.Set("x-omniswitch-provider", tt.hint)
+			}
+			rec := httptest.NewRecorder()
+			chain.ServeHTTP(rec, req)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body = %s", rec.Code, tt.wantStatus, rec.Body)
+			}
+			if calls := accountCalls.Load(); calls != 0 {
+				t.Fatalf("account calls = %d, want none", calls)
+			}
+		})
+	}
+}
+
 // TestBudgetConcurrentRequestsCannotOverspend sends many concurrent requests
 // through the real handler chain (auth middleware + gateway) for a key whose
 // lifetime budget fits only a few of them. Before GW-14 every request passed

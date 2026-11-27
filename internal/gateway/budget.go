@@ -242,48 +242,67 @@ func (h *Handler) priceEstimate(ctx context.Context, activeRouter *router.Router
 	var cost float64
 	switch {
 	case providerHint != "":
-		cost = provider.EstimateCost(providerHint, model, usage)
+		name := providerHint
+		if h.registry != nil {
+			if backend, err := h.registry.Get(providerHint); err == nil {
+				name = budgetPricingProvider(backend)
+			}
+		}
+		cost = provider.EstimateCost(name, model, usage)
 	case h.registry != nil:
-		if owner, err := h.registry.ResolveModel(model); err == nil {
-			cost = provider.EstimateCost(owner.Name(), model, usage)
+		identity, _ := IdentityFromContext(ctx)
+		if owner, err := h.registry.ResolveModel(model); err == nil && identity.AllowsProvider(owner.Name()) {
+			cost = provider.EstimateCost(budgetPricingProvider(owner), model, usage)
 		}
 		if cost == 0 {
 			// The routed provider is not known yet: use the highest price
-			// any registered provider has for the model.
+			// any permitted provider name has directly in the catalog. Named
+			// accounts are eligible through model discovery and route targets.
 			for _, name := range h.registry.Names() {
-				if c := provider.EstimateCost(name, model, usage); c > cost {
-					cost = c
+				if identity.AllowsProvider(name) {
+					cost = max(cost, provider.EstimateCost(name, model, usage))
 				}
 			}
 		}
 		if activeRouter != nil {
-			cost = max(cost, h.estimateFallbackCost(ctx, activeRouter, model, usage))
+			cost = max(cost, h.estimateRouteCost(identity, activeRouter, model, usage))
 		}
 	}
 	return budgetAmount{Cost: cost, Tokens: int64(input + output)}
 }
 
-// estimateFallbackCost reserves for the priciest allowed, registered backup
-// with a catalog price. The normal usage accounting settles the reservation.
-func (h *Handler) estimateFallbackCost(ctx context.Context, activeRouter *router.Router, model string, usage provider.Usage) float64 {
-	route, _ := activeRouter.RouteFor(model)
-	if route.Strategy == router.StrategyDirect {
+// estimateRouteCost prices the most expensive permitted primary or fallback
+// configured directly on the route. Usage accounting settles the reservation.
+func (h *Handler) estimateRouteCost(identity Identity, activeRouter *router.Router, model string, usage provider.Usage) float64 {
+	route, ok := activeRouter.RouteFor(model)
+	if !ok {
 		return 0
 	}
-	identity, _ := IdentityFromContext(ctx)
-	var cost float64
-	for _, target := range route.FallbackTargets {
-		backend, err := h.registry.Get(target.Provider)
+	quote := func(name, targetModel string) float64 {
+		backend, err := h.registry.Get(name)
 		if err != nil || !identity.AllowsProvider(backend.Name()) {
-			continue
+			return 0
 		}
-		name := backend.Name()
-		if alias, ok := backend.(*provider.AliasProvider); ok {
-			name = alias.ProviderType()
-		}
-		cost = max(cost, provider.EstimateCost(name, target.Model, usage))
+		return provider.EstimateCost(budgetPricingProvider(backend), targetModel, usage)
+	}
+	cost := quote(route.Provider, model)
+	if route.Strategy == router.StrategyDirect {
+		return cost
+	}
+	for _, name := range route.Fallbacks {
+		cost = max(cost, quote(name, model))
+	}
+	for _, target := range route.FallbackTargets {
+		cost = max(cost, quote(target.Provider, target.Model))
 	}
 	return cost
+}
+
+func budgetPricingProvider(backend provider.Provider) string {
+	if alias, ok := backend.(*provider.AliasProvider); ok {
+		return alias.ProviderType()
+	}
+	return backend.Name()
 }
 
 // estimateTextTokens approximates the token count of a JSON-encodable value
