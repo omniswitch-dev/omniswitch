@@ -74,9 +74,31 @@ workspace or organization gets 403. Set `OMNISWITCH_METRICS_PUBLIC=true` to
 serve `/metrics` without authentication, for example to a scraper on a
 private network that cannot send a key.
 
+Use the series with `last_24h` in their names for rolling totals and averages.
+These are gauges. Replicas that share a database report the same window, so
+select one replica when querying those gauges.
+
+For the rate of successful request log writes per gateway process, use
+`rate(omniswitch_request_logs_written_total[5m])`. This counter resets when the
+process restarts. The legacy rolling series, including
+`omniswitch_requests_total`, remain available for existing dashboards. Use the
+new counter for `rate()` or `increase()` queries.
+
 ## Built-in trace waterfall
 
 The dashboard renders per-request waterfalls from span data recorded in the
 `request_logs.metadata` column (`_spans`): budget checks, input guardrails,
 cache lookup, provider calls, and output guardrails with durations. No external
 system required.
+
+Chat traces show provider attempts in order, including retries, circuit breaker
+skips, and the fallback target. For streams, an attempt succeeds when the first
+upstream chunk arrives. The request log records the outcome of the full stream.
+
+Streaming Chat Completions, Responses, and Messages requests record one
+`stream_first_content` span when the gateway first writes and flushes
+assistant text or a tool call. It includes cache lookup, provider fallback,
+guardrail buffering, and response translation when applicable. It excludes
+role, usage, finish, and error events. A stream without content has no span.
+OTLP traces export the same gateway-side duration in seconds as
+`omniswitch.stream.time_to_first_content_seconds`.

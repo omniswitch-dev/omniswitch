@@ -446,6 +446,24 @@ func (h *Handler) prometheus(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	fprintf := func(format string, values ...any) { _, _ = fmt.Fprintf(w, format, values...) }
+	gauge := func(name, help string, value any) {
+		fprintf("# HELP %s %s over the last 24 hours.\n", name, help)
+		fprintf("# TYPE %s gauge\n%s %v\n", name, name, value)
+	}
+	fprintf("# HELP omniswitch_request_logs_written_total Request logs successfully written by this gateway process.\n")
+	fprintf("# TYPE omniswitch_request_logs_written_total counter\n")
+	fprintf("omniswitch_request_logs_written_total %d\n", h.store.RequestLogsWritten())
+	gauge("omniswitch_requests_last_24h", "Recorded gateway requests", metrics.TotalRequests)
+	gauge("omniswitch_requests_allowed_last_24h", "Recorded gateway requests with an allow decision", metrics.AllowedCount)
+	gauge("omniswitch_requests_denied_last_24h", "Recorded gateway requests with a deny decision", metrics.DeniedCount)
+	gauge("omniswitch_requests_errors_last_24h", "Recorded gateway requests with an error status", metrics.ErrorCount)
+	gauge("omniswitch_cache_hits_last_24h", "Recorded cache hits", metrics.CacheHits)
+	gauge("omniswitch_tokens_last_24h", "Recorded input and output tokens", metrics.TotalTokens)
+	gauge("omniswitch_cost_last_24h_usd", "Recorded cost in USD", metrics.TotalCost)
+	gauge("omniswitch_request_latency_last_24h_seconds", "Average recorded request latency in seconds", metrics.AvgLatencyMs/1000)
+
+	// Keep the original series for existing dashboards and alerts. New
+	// consumers should use the windowed gauges or the process counter above.
 	fprintf("# HELP omniswitch_requests_total Gateway requests over the last 24 hours.\n")
 	fprintf("# TYPE omniswitch_requests_total counter\n")
 	fprintf("omniswitch_requests_total %d\n", metrics.TotalRequests)

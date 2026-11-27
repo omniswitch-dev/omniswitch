@@ -17,6 +17,7 @@ import (
 // to OmniSwitch's common chat pipeline, so budgets, guardrails, cache
 // isolation, logging, and routing are identical.
 func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
 		return
@@ -34,7 +35,7 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.Stream {
-		h.streamResponsesCompat(w, r, chatRequest)
+		h.streamResponsesCompat(w, r, chatRequest, started)
 		return
 	}
 	chat, headers, status, body, err := h.executeCompatibleChat(r, chatRequest)
@@ -49,14 +50,16 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 
 func responsesFromChat(chat provider.ChatResponse) map[string]any {
 	output := []any{}
+	status, incompleteReason := "completed", ""
 	if len(chat.Choices) > 0 {
+		status, incompleteReason = responsesStatus(chat.Choices[0].FinishReason)
 		message := chat.Choices[0].Message
 		if message.Content != "" || len(message.ToolCalls) == 0 {
 			output = append(output, map[string]any{
 				"id":      "msg_" + chat.ID,
 				"type":    "message",
 				"role":    "assistant",
-				"status":  "completed",
+				"status":  status,
 				"content": []any{map[string]any{"type": "output_text", "text": message.Content, "annotations": []any{}}},
 			})
 		}
@@ -64,18 +67,18 @@ func responsesFromChat(chat provider.ChatResponse) map[string]any {
 			output = append(output, map[string]any{
 				"id":        "fc_" + call.ID,
 				"type":      "function_call",
-				"status":    "completed",
+				"status":    status,
 				"call_id":   call.ID,
 				"name":      call.Function.Name,
 				"arguments": call.Function.Arguments,
 			})
 		}
 	}
-	return map[string]any{
+	response := map[string]any{
 		"id":         strings.Replace(chat.ID, "chat_", "resp_", 1),
 		"object":     "response",
 		"created_at": chat.Created,
-		"status":     "completed",
+		"status":     status,
 		"model":      chat.Model,
 		"output":     output,
 		"usage": map[string]int{
@@ -84,11 +87,27 @@ func responsesFromChat(chat provider.ChatResponse) map[string]any {
 			"total_tokens":  chat.Usage.TotalTokens,
 		},
 	}
+	if incompleteReason != "" {
+		response["incomplete_details"] = map[string]string{"reason": incompleteReason}
+	}
+	return response
+}
+
+func responsesStatus(finishReason string) (status, incompleteReason string) {
+	switch finishReason {
+	case "length":
+		return "incomplete", "max_output_tokens"
+	case "content_filter":
+		return "incomplete", "content_filter"
+	default:
+		return "completed", ""
+	}
 }
 
 // Messages accepts the core Anthropic Messages shape and returns its response
 // shape while using the same provider-neutral OmniSwitch request pipeline.
 func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
 		return
@@ -106,7 +125,7 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.Stream {
-		h.streamMessagesCompat(w, r, chatRequest)
+		h.streamMessagesCompat(w, r, chatRequest, started)
 		return
 	}
 	chat, headers, status, body, err := h.executeCompatibleChat(r, chatRequest)
@@ -420,15 +439,15 @@ func (h *Handler) executeCompatibleChat(r *http.Request, request provider.ChatRe
 	return response, recorder.header, recorder.status, recorder.body.Bytes(), nil
 }
 
-func (h *Handler) streamResponsesCompat(w http.ResponseWriter, r *http.Request, request provider.ChatRequest) {
-	h.executeCompatibleStream(w, r, request, newResponsesStreamTranslator())
+func (h *Handler) streamResponsesCompat(w http.ResponseWriter, r *http.Request, request provider.ChatRequest, started time.Time) {
+	h.executeCompatibleStream(w, r, request, newResponsesStreamTranslator(), started)
 }
 
-func (h *Handler) streamMessagesCompat(w http.ResponseWriter, r *http.Request, request provider.ChatRequest) {
-	h.executeCompatibleStream(w, r, request, newMessagesStreamTranslator())
+func (h *Handler) streamMessagesCompat(w http.ResponseWriter, r *http.Request, request provider.ChatRequest, started time.Time) {
+	h.executeCompatibleStream(w, r, request, newMessagesStreamTranslator(), started)
 }
 
-func (h *Handler) executeCompatibleStream(w http.ResponseWriter, r *http.Request, request provider.ChatRequest, translator sseTranslator) {
+func (h *Handler) executeCompatibleStream(w http.ResponseWriter, r *http.Request, request provider.ChatRequest, translator sseTranslator, started time.Time) {
 	request.Stream = true
 	// The translated formats report usage in their final events, so ask the
 	// chat pipeline to forward the usage chunk.
@@ -442,7 +461,7 @@ func (h *Handler) executeCompatibleStream(w http.ResponseWriter, r *http.Request
 	clone.Method = http.MethodPost
 	clone.Body = io.NopCloser(bytes.NewReader(body))
 	clone.ContentLength = int64(len(body))
-	h.ChatCompletions(newTransformResponseWriter(w, translator), clone)
+	h.chatCompletions(newTransformResponseWriter(w, translator), clone, started)
 }
 
 type sseTranslator interface {
@@ -615,11 +634,12 @@ func (s *streamToolCalls) add(delta provider.ToolCall, position int) (*streamToo
 }
 
 type responsesStreamTranslator struct {
-	id        string
-	model     string
-	usage     *provider.Usage
-	started   bool
-	completed bool
+	id           string
+	model        string
+	usage        *provider.Usage
+	started      bool
+	completed    bool
+	finishReason string
 	// text is the streamed assistant text; messageIndex is the output_index
 	// of the message item (-1 until the first text delta).
 	text         strings.Builder
@@ -683,6 +703,9 @@ func (t *responsesStreamTranslator) translate(payload string) []sseEvent {
 		}})
 	}
 	for _, choice := range chunk.Choices {
+		if choice.Index == 0 && choice.FinishReason != "" {
+			t.finishReason = choice.FinishReason
+		}
 		if choice.Delta.Content != "" {
 			if t.messageIndex < 0 {
 				t.messageIndex = t.outputs
@@ -768,7 +791,13 @@ func (t *responsesStreamTranslator) completedEvents() []sseEvent {
 	if t.usage != nil {
 		usage = map[string]int{"input_tokens": t.usage.PromptTokens, "output_tokens": t.usage.CompletionTokens, "total_tokens": t.usage.TotalTokens}
 	}
-	response := map[string]any{"id": firstNonEmpty(t.id, "resp_stream"), "object": "response", "status": "completed", "model": t.model, "usage": usage}
+	status, incompleteReason := responsesStatus(t.finishReason)
+	response := map[string]any{"id": firstNonEmpty(t.id, "resp_stream"), "object": "response", "status": status, "model": t.model, "usage": usage}
+	terminalEvent := "response.completed"
+	if incompleteReason != "" {
+		response["incomplete_details"] = map[string]string{"reason": incompleteReason}
+		terminalEvent = "response.incomplete"
+	}
 	var events []sseEvent
 	// The output list mirrors the non-stream response: the message
 	// item (when text was streamed) followed by the function calls,
@@ -777,7 +806,7 @@ func (t *responsesStreamTranslator) completedEvents() []sseEvent {
 	if t.messageIndex >= 0 {
 		part := map[string]any{"type": "output_text", "text": t.text.String(), "annotations": []any{}}
 		item := map[string]any{
-			"id": t.messageItemID(), "type": "message", "role": "assistant", "status": "completed",
+			"id": t.messageItemID(), "type": "message", "role": "assistant", "status": status,
 			"content": []any{part},
 		}
 		output[t.messageIndex] = item
@@ -789,28 +818,28 @@ func (t *responsesStreamTranslator) completedEvents() []sseEvent {
 	}
 	for _, call := range t.toolCalls.calls {
 		arguments := call.arguments.String()
-		item := t.functionCallItem(call, "completed", arguments)
+		item := t.functionCallItem(call, status, arguments)
 		output[call.position] = item
-		events = append(events,
-			sseEvent{Event: "response.function_call_arguments.done", Data: map[string]any{
+		if incompleteReason == "" {
+			events = append(events, sseEvent{Event: "response.function_call_arguments.done", Data: map[string]any{
 				"type":         "response.function_call_arguments.done",
 				"response_id":  firstNonEmpty(t.id, "resp_stream"),
 				"item_id":      t.functionCallItemID(call),
 				"output_index": call.position,
 				"arguments":    arguments,
-			}},
-			sseEvent{Event: "response.output_item.done", Data: map[string]any{
-				"type":         "response.output_item.done",
-				"response_id":  firstNonEmpty(t.id, "resp_stream"),
-				"output_index": call.position,
-				"item":         item,
-			}},
-		)
+			}})
+		}
+		events = append(events, sseEvent{Event: "response.output_item.done", Data: map[string]any{
+			"type":         "response.output_item.done",
+			"response_id":  firstNonEmpty(t.id, "resp_stream"),
+			"output_index": call.position,
+			"item":         item,
+		}})
 	}
 	response["output"] = output
 	return append(events,
-		sseEvent{Event: "response.completed", Data: map[string]any{
-			"type":       "response.completed",
+		sseEvent{Event: terminalEvent, Data: map[string]any{
+			"type":       terminalEvent,
 			"response":   response,
 			"usage":      usage,
 			"created_at": timeNowUnix(),

@@ -308,8 +308,8 @@ func newTopMux(health *healthState, handler http.Handler) *http.ServeMux {
 
 // registerPublicMetrics serves /metrics on the top mux, ahead of the
 // authenticated chain, when OMNISWITCH_METRICS_PUBLIC is set. The metrics are
-// aggregate counters with no per-key data, and most Prometheus scrapers
-// cannot send an API key.
+// aggregates with no per-key data, and most Prometheus scrapers cannot send
+// an API key.
 func registerPublicMetrics(topMux *http.ServeMux, settings runtimeSettings, dash *dashboard.Handler) {
 	if settings.metricsPublic && settings.prometheusEnabled && dash != nil {
 		dash.RegisterPrometheus(topMux)

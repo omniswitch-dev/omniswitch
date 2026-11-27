@@ -399,13 +399,12 @@ claims:
 - capability: prometheus
   gateway: omniswitch
   status: 'yes'
-  detail: /metrics serves Prometheus text counters (last 24 hours) when OMNISWITCH_PROMETHEUS_ENABLED /
-    observability.prometheus_enabled is on (default true). It follows gateway authentication, and workspace- or
-    organization-scoped callers get 403. OMNISWITCH_METRICS_PUBLIC=true serves /metrics without authentication
-    and to every caller.
-  source_url: internal/dashboard/tenant.go
-  verified_on: '2026-10-18'
-  version: v0.2.0-beta (commit cd48291)
+  detail: /metrics exposes rolling 24-hour gauges and a per-process successful request-log write counter.
+    It follows gateway authentication, and workspace- or organization-scoped callers get 403.
+    OMNISWITCH_METRICS_PUBLIC=true serves metrics without authentication.
+  source_url: internal/dashboard/dashboard.go
+  verified_on: '2026-11-28'
+  version: Repository main
 - capability: dashboard
   gateway: omniswitch
   status: 'yes'

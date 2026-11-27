@@ -242,6 +242,10 @@ func persistContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // ChatCompletions handles POST /v1/chat/completions.
 func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
+	h.chatCompletions(w, r, time.Now())
+}
+
+func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request, started time.Time) {
 	r, cfg := h.withSettings(r)
 	ctx, span := otel.Tracer("sentinel/gateway").Start(
 		r.Context(),
@@ -455,17 +459,20 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 			attribute.String("llm.response.provider", meta.Provider),
 		)
 		status, reason := allowStatus(inputRedaction, disp)
-		h.logRequest(ctx, logContext{
+		cachedLog := logContext{
 			ID: reqID, TraceID: traceID, SessionID: sessionID, Request: req, Response: &cachedResp, Meta: &meta,
 			APIKeyID: apiKeyID, Status: status, DecisionReason: reason, Cached: true,
-		})
+		}
 		w.Header().Set("x-omniswitch-trace-id", traceID)
 		w.Header().Set("x-omniswitch-session-id", sessionID)
 		w.Header().Set("x-omniswitch-cache", "HIT")
 		if req.Stream {
-			writeStream(w, cachedResp, includeUsage)
+			writeStream(w, ctx, started, meta.Provider, cachedResp, includeUsage)
+			// The replay records its first content before the log is persisted.
+			h.logRequest(ctx, cachedLog)
 			return
 		}
+		h.logRequest(ctx, cachedLog)
 		writeJSON(w, http.StatusOK, cachedResp)
 		return
 	}
@@ -474,7 +481,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.streamProviderResponse(w, ctx, streamContext{
 			ID: reqID, TraceID: traceID, SessionID: sessionID, Request: req, BackendRequest: backendReq, CacheRequest: cacheReq,
 			Router: activeRouter, ProviderHint: providerHint, ShadowHint: shadowHint, APIKeyID: apiKeyID, CacheProvider: cacheProvider, CacheScope: tenantCacheScope,
-			InputRedaction: inputRedaction, IncludeUsage: includeUsage,
+			InputRedaction: inputRedaction, IncludeUsage: includeUsage, Started: started,
 		})
 		return
 	}
@@ -588,6 +595,7 @@ type streamContext struct {
 	CacheScope     string
 	InputRedaction string
 	IncludeUsage   bool
+	Started        time.Time
 }
 
 // attemptTotals sums upstream cost and token usage across every provider
@@ -863,7 +871,8 @@ func (h *Handler) streamProviderResponse(w http.ResponseWriter, ctx context.Cont
 			headersSent = true
 		}
 
-		result := consumeStream(ctx, w, flusher, chunks, sc, meta, bufferOutput)
+		sendChunk := streamChunkSender(w, flusher, ctx, sc.Started, meta.Provider)
+		result := consumeStream(ctx, sendChunk, chunks, sc, meta, bufferOutput)
 		aggregated = result.response
 		totals.add(result.cost, result.usage)
 		if result.clientGone || result.err != nil {
@@ -910,14 +919,13 @@ func (h *Handler) streamProviderResponse(w http.ResponseWriter, ctx context.Cont
 
 		setStreamHeaders(w, sc.TraceID, sc.SessionID)
 		if disp.Redacted {
-			writeStream(w, aggregated, sc.IncludeUsage)
+			writeStream(w, ctx, sc.Started, meta.Provider, aggregated, sc.IncludeUsage)
 		} else {
 			w.WriteHeader(http.StatusOK)
 			for _, chunk := range result.buffered {
-				if err := writeSSE(w, chunk); err != nil {
+				if err := sendChunk(chunk); err != nil {
 					break
 				}
-				flusher.Flush()
 			}
 			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
 			flusher.Flush()
@@ -967,7 +975,7 @@ type streamResult struct {
 // goes away. Without buffering, chunks are forwarded as they arrive. The
 // final usage-only chunk is always used for accounting but is only
 // forwarded when the client asked for it with stream_options.include_usage.
-func consumeStream(ctx context.Context, w http.ResponseWriter, flusher http.Flusher, chunks <-chan provider.ChatResponseChunk, sc streamContext, meta provider.ProviderMeta, buffer bool) streamResult {
+func consumeStream(ctx context.Context, sendChunk func(provider.ChatResponseChunk) error, chunks <-chan provider.ChatResponseChunk, sc streamContext, meta provider.ProviderMeta, buffer bool) streamResult {
 	agg := newStreamAggregator(firstNonEmpty(meta.Model, sc.BackendRequest.Model))
 	var res streamResult
 	done := ctx.Done()
@@ -1003,11 +1011,10 @@ loop:
 				res.buffered = append(res.buffered, chunk)
 				continue
 			}
-			if err := writeSSE(w, chunk); err != nil {
+			if err := sendChunk(chunk); err != nil {
 				res.clientGone = true
 				break loop
 			}
-			flusher.Flush()
 		}
 	}
 	res.response = agg.response()
@@ -1551,7 +1558,7 @@ func asUnsupportedParameterError(err error) (*provider.UnsupportedParameterError
 // response) as an SSE stream. Every choice is replayed, content is split at
 // rune boundaries without touching whitespace, and the usage chunk is sent
 // only when the client asked for it.
-func writeStream(w http.ResponseWriter, resp provider.ChatResponse, includeUsage bool) {
+func writeStream(w http.ResponseWriter, ctx context.Context, started time.Time, providerName string, resp provider.ChatResponse, includeUsage bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming is not supported by this server")
@@ -1566,13 +1573,7 @@ func writeStream(w http.ResponseWriter, resp provider.ChatResponse, includeUsage
 	newChunk := func(choices []provider.ChunkChoice) provider.ChatResponseChunk {
 		return provider.ChatResponseChunk{ID: resp.ID, Object: "chat.completion.chunk", Created: created, Model: resp.Model, Choices: choices}
 	}
-	send := func(chunk provider.ChatResponseChunk) bool {
-		if err := writeSSE(w, chunk); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
-	}
+	send := streamChunkSender(w, flusher, ctx, started, providerName)
 
 	choices := resp.Choices
 	if len(choices) == 0 {
@@ -1581,7 +1582,7 @@ func writeStream(w http.ResponseWriter, resp provider.ChatResponse, includeUsage
 	for _, choice := range choices {
 		role := firstNonEmpty(choice.Message.Role, "assistant")
 		for _, piece := range splitRunes(choice.Message.Content, cachedStreamChunkRunes) {
-			if !send(newChunk([]provider.ChunkChoice{{Index: choice.Index, Delta: provider.Message{Role: role, Content: piece}}})) {
+			if send(newChunk([]provider.ChunkChoice{{Index: choice.Index, Delta: provider.Message{Role: role, Content: piece}}})) != nil {
 				return
 			}
 			role = ""
@@ -1593,14 +1594,14 @@ func writeStream(w http.ResponseWriter, resp provider.ChatResponse, includeUsage
 				call.Index = &i
 				deltas[index] = call
 			}
-			if !send(newChunk([]provider.ChunkChoice{{Index: choice.Index, Delta: provider.Message{Role: role, ToolCalls: deltas}}})) {
+			if send(newChunk([]provider.ChunkChoice{{Index: choice.Index, Delta: provider.Message{Role: role, ToolCalls: deltas}}})) != nil {
 				return
 			}
 		}
 	}
 	for _, choice := range choices {
 		finish := firstNonEmpty(choice.FinishReason, "stop")
-		if !send(newChunk([]provider.ChunkChoice{{Index: choice.Index, FinishReason: finish}})) {
+		if send(newChunk([]provider.ChunkChoice{{Index: choice.Index, FinishReason: finish}})) != nil {
 			return
 		}
 	}
@@ -1608,7 +1609,7 @@ func writeStream(w http.ResponseWriter, resp provider.ChatResponse, includeUsage
 		usage := resp.Usage
 		usageChunk := newChunk([]provider.ChunkChoice{})
 		usageChunk.Usage = &usage
-		if !send(usageChunk) {
+		if send(usageChunk) != nil {
 			return
 		}
 	}

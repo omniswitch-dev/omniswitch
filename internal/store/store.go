@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/omniswitch-dev/omniswitch/internal/cache"
@@ -31,6 +32,8 @@ type Store struct {
 	// On PostgreSQL it is the same pool as db.
 	wdb *sql.DB
 	pg  bool // PostgreSQL dialect when true; SQLite otherwise
+
+	requestLogsWritten atomic.Uint64
 
 	// Background work started by migrate, such as deferred index builds.
 	// Close cancels it and waits for it.
@@ -642,7 +645,16 @@ func (s *Store) InsertLog(ctx context.Context, log RequestLog) error {
 		log.Decision, log.DecisionReason, log.ErrorMessage, boolToInt(log.Cached), log.Metadata,
 		log.WorkspaceID, log.OrganizationID,
 	)
+	if err == nil {
+		s.requestLogsWritten.Add(1)
+	}
 	return err
+}
+
+// RequestLogsWritten returns the number of request logs successfully inserted
+// by this store instance since it opened.
+func (s *Store) RequestLogsWritten() uint64 {
+	return s.requestLogsWritten.Load()
 }
 
 // ListLogs returns paginated request logs ordered by timestamp descending.

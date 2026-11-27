@@ -555,7 +555,7 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 		admission, allowed := r.allowProvider(prov.Name())
 		if !allowed {
 			lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
-			traceSkippedProvider(ctx, prov.Name(), req.Model, target.fallback, lastErr)
+			traceSkippedProvider(ctx, prov.Name(), req.Model, 0, target.fallback, false, lastErr)
 			continue
 		}
 		maxRetries := route.MaxRetries + 1
@@ -565,6 +565,7 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 
 		for attempt := 0; attempt < maxRetries; attempt++ {
 			if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
+				traceSkippedProvider(ctx, prov.Name(), req.Model, attempt, target.fallback, false, lastErr)
 				break
 			}
 			callCtx, cancel := withRouteTimeout(ctx, route.Timeout)
@@ -631,6 +632,8 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 		admission, allowed := r.allowProvider(prov.Name())
 		if !allowed {
 			lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
+			_, nativeStream := prov.(provider.StreamProvider)
+			traceSkippedProvider(ctx, prov.Name(), req.Model, 0, target.fallback, nativeStream, lastErr)
 			continue
 		}
 
@@ -641,6 +644,7 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 			}
 			for attempt := 0; attempt < attempts; attempt++ {
 				if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
+					traceSkippedProvider(ctx, prov.Name(), req.Model, attempt, target.fallback, true, lastErr)
 					break
 				}
 				chunks, meta, err := r.startStream(ctx, prov.Name(), streamer, req, timeout, attempt, target.fallback)
@@ -741,7 +745,7 @@ func (r *Router) startStream(ctx context.Context, providerName string, streamer 
 	timeoutErr := func(name string) error {
 		return fmt.Errorf("provider %q did not start streaming within route timeout %s: %w", name, timeout, context.DeadlineExceeded)
 	}
-	fail := func(span oteltrace.Span, meta provider.ProviderMeta, err error) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
+	fail := func(span providerCallSpan, meta provider.ProviderMeta, err error) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
 		stopFirstByte()
 		cancel()
 		if timedOut.Load() && ctx.Err() == nil {
@@ -879,8 +883,26 @@ func drainChunks(source <-chan provider.ChatResponseChunk) {
 	}
 }
 
-func startProviderSpan(ctx context.Context, providerName, model string, attempt int, fallback bool, stream bool) (context.Context, oteltrace.Span) {
-	return otel.Tracer("sentinel/router").Start(
+type providerCallSpan struct {
+	oteltrace.Span
+	observe func(ProviderAttempt)
+	attempt ProviderAttempt
+}
+
+func startProviderSpan(ctx context.Context, providerName, model string, attempt int, fallback bool, stream bool) (context.Context, providerCallSpan) {
+	observe, _ := ctx.Value(providerAttemptObserverKey{}).(func(ProviderAttempt))
+	call := providerCallSpan{observe: observe}
+	if observe != nil {
+		call.attempt = ProviderAttempt{
+			Provider: providerName,
+			Model:    model,
+			Start:    time.Now(),
+			Retry:    attempt,
+			Fallback: fallback,
+			Stream:   stream,
+		}
+	}
+	ctx, call.Span = otel.Tracer("sentinel/router").Start(
 		ctx,
 		"llm.provider.call",
 		oteltrace.WithSpanKind(oteltrace.SpanKindClient),
@@ -892,9 +914,22 @@ func startProviderSpan(ctx context.Context, providerName, model string, attempt 
 			attribute.Bool("llm.request.stream", stream),
 		),
 	)
+	return ctx, call
 }
 
-func finishProviderSpan(span oteltrace.Span, meta provider.ProviderMeta, err error) {
+func (span providerCallSpan) record(status string, err error) {
+	if span.observe == nil {
+		return
+	}
+	span.attempt.Status = status
+	span.attempt.Duration = time.Since(span.attempt.Start)
+	if status == "error" {
+		span.attempt.StatusCode, _ = upstreamStatus(err)
+	}
+	span.observe(span.attempt)
+}
+
+func finishProviderSpan(span providerCallSpan, meta provider.ProviderMeta, err error) {
 	defer span.End()
 	span.SetAttributes(
 		attribute.String("llm.response.provider", meta.Provider),
@@ -902,16 +937,19 @@ func finishProviderSpan(span oteltrace.Span, meta provider.ProviderMeta, err err
 		attribute.Float64("llm.usage.cost_usd", meta.Cost),
 	)
 	if err != nil {
+		span.record("error", err)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return
 	}
+	span.record("ok", nil)
 	span.SetStatus(codes.Ok, "")
 }
 
-func traceSkippedProvider(ctx context.Context, providerName, model string, fallback bool, err error) {
-	_, span := startProviderSpan(ctx, providerName, model, 0, fallback, false)
+func traceSkippedProvider(ctx context.Context, providerName, model string, attempt int, fallback, stream bool, err error) {
+	_, span := startProviderSpan(ctx, providerName, model, attempt, fallback, stream)
 	defer span.End()
+	span.record("skipped", nil)
 	span.RecordError(err)
 	span.SetStatus(codes.Error, err.Error())
 }

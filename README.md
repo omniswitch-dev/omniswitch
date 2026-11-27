@@ -80,6 +80,8 @@ pricing. Open the dashboard's Playground to try prompts and inspect requests.
 For existing apps, use the [standard SDK examples](docs/AGENT_WORKFLOWS.md) with
 your gateway URL and key; no OmniSwitch-specific SDK is required.
 
+To try routing without a provider key, run the [local failover quickstart](docs/FAILOVER_QUICKSTART.md).
+
 Authentication is **off by default**. With auth off and no listen address
 configured, the gateway listens on `127.0.0.1:8080` only, so it is reachable
 from the same machine and nowhere else. To accept traffic from other hosts,
