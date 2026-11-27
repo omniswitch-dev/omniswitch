@@ -145,7 +145,9 @@ routes:
     fallbacks: ["@anthropic-prod"]
     max_retries: 2
     retry_backoff: 500ms
+    retry_backoff_mode: exponential
     retry_codes: [429, 500, 502, 503, 504]
+    fallback_codes: [429, 500, 502, 503, 504]
     timeout: 30s
     default_params:
       temperature: 0.2
@@ -168,11 +170,20 @@ Retries, fallbacks and timeouts:
   transient failures are retried: 408, 409, 425, 429, 5xx and errors with no
   HTTP status (for example a refused connection). With `retry_codes`, only
   the listed statuses are retried.
-- An error that is not retried moves the request to the next provider in
-  `fallbacks`. An unsupported parameter is never retried on the same provider.
-- `retry_backoff` is the minimum wait between retries. A `Retry-After`
-  header from the provider extends the wait up to 10 seconds. When the
-  provider asks for a longer wait, the router moves to the next fallback.
+- `fallback_codes` limits failover to the listed upstream HTTP error statuses.
+  For example, `[429, 503]` permits failover on throttling or service
+  unavailability. With a nonempty list, failures without an upstream HTTP
+  status (such as a local attempt timeout) stop the chain too. An omitted or
+  empty list allows failover after any provider error. Providers whose
+  circuits are already open or that lack the required endpoint are skipped
+  before the call. A stream can fail over only before forwarding its first
+  chunk. Unsupported parameters are never retried on the same provider.
+- `retry_backoff` sets the base retry delay and defaults to `200ms`.
+  `retry_backoff_mode` supports `linear` (default, base multiplied by retry
+  number), `constant` (same delay each time), and `exponential` (doubles each
+  time, capped at 10 seconds). The router checks `Retry-After-Ms`,
+  `X-Ms-Retry-After-Ms`, and then `Retry-After`. A valid hint can extend the
+  wait. A hint longer than 10 seconds ends retries for that provider.
 - `timeout` limits one attempt. For a streaming request it limits the time
   to the first chunk, and after that it is an idle timeout between chunks,
   so a long generation is not cut off.
@@ -554,9 +565,11 @@ monthly token budget (see [`POST /api/keys`](API.md#post-apikeys)). Before
 the gateway calls a provider, it reserves an estimate of the request's cost
 and tokens. The input estimate comes from the request body. The output
 estimate comes from `max_completion_tokens` or `max_tokens`, else 1024
-tokens. A request gets HTTP 402 `budget_exceeded` when its estimate does
-not fit in the remaining budget, less the estimates of requests in progress. When the request completes, its actual cost
-replaces the estimate.
+tokens. Pricing uses the underlying adapter for discovered model aliases,
+explicit provider hints, and named primary and fallback accounts on routes.
+A request gets HTTP 402 `budget_exceeded` if the remaining budget
+cannot cover its estimate and the estimates of requests in progress. When
+the request completes, its actual cost replaces the estimate.
 
 - `gateway.budget_refresh_interval` (`OMNISWITCH_BUDGET_REFRESH_INTERVAL`)
   sets how often the gateway reads a key's committed usage from the store.
