@@ -9,6 +9,10 @@ import (
 	"time"
 
 	"github.com/omniswitch-dev/omniswitch/internal/provider"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // blockingProvider blocks until the call context ends.
@@ -48,6 +52,7 @@ type scriptedStreamer struct {
 	errFirst  error
 	calls     atomic.Int32
 	finished  chan struct{}
+	finish    <-chan error
 }
 
 func (s *scriptedStreamer) Name() string { return s.name }
@@ -86,6 +91,15 @@ func (s *scriptedStreamer) ChatCompletionStream(ctx context.Context, req provide
 			}
 			// Deliberately unguarded send: the router must drain.
 			ch <- provider.ChatResponseChunk{Model: req.Model, Choices: []provider.ChunkChoice{{Delta: provider.Message{Content: "x"}}}}
+		}
+		if s.finish != nil {
+			select {
+			case err := <-s.finish:
+				if err != nil {
+					ch <- provider.ChatResponseChunk{Err: err}
+				}
+			case <-ctx.Done():
+			}
 		}
 	}()
 	return ch, provider.ProviderMeta{Provider: s.name, Model: req.Model}, nil
@@ -315,6 +329,7 @@ func TestExecuteStreamIdleTimeoutEndsWithError(t *testing.T) {
 	registry := provider.NewRegistry()
 	registry.Register(streamer)
 	rtr := New(registry)
+	rtr.SetCircuitBreaker(NewCircuitBreaker(1, time.Hour))
 	rtr.SetRoute("m", Route{Provider: "s", Timeout: "30ms"})
 	chunks, _, err := rtr.ExecuteStream(context.Background(), provider.ChatRequest{Model: "m"}, "")
 	if err != nil {
@@ -324,10 +339,90 @@ func TestExecuteStreamIdleTimeoutEndsWithError(t *testing.T) {
 	if n != 2 || !errors.Is(streamErr, errStreamIdleTimeout) {
 		t.Fatalf("got %d chunks, err %v; want 2 chunks then idle timeout", n, streamErr)
 	}
+	if rtr.CircuitBreaker().Available("s") {
+		t.Fatal("midstream idle timeout should count as a provider failure")
+	}
 	select {
 	case <-streamer.finished:
 	case <-time.After(2 * time.Second):
 		t.Fatal("upstream stream was not cancelled after idle timeout")
+	}
+}
+
+func TestExecuteStreamReportsTerminalProbeOutcome(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(recorder))
+	previousProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(tracerProvider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(previousProvider)
+		_ = tracerProvider.Shutdown(context.Background())
+	})
+
+	upstreamErr := errors.New("stream reset")
+	for _, tc := range []struct {
+		name          string
+		err           error
+		wantState     CircuitState
+		wantAvailable bool
+		wantStatus    codes.Code
+	}{
+		{name: "clean close", wantState: CircuitClosed, wantAvailable: true, wantStatus: codes.Ok},
+		{name: "provider error after output", err: upstreamErr, wantState: CircuitOpen, wantStatus: codes.Error},
+		{name: "caller cancels after output", err: context.Canceled, wantState: CircuitHalfOpen, wantAvailable: true, wantStatus: codes.Error},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			finish := make(chan error, 1)
+			registry := provider.NewRegistry()
+			registry.Register(&scriptedStreamer{name: "p", model: "m", chunks: 1, finish: finish})
+			rtr := New(registry)
+			breaker, _ := halfOpenBreaker(t)
+			rtr.SetCircuitBreaker(breaker)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			before := len(recorder.Ended())
+
+			chunks, _, err := rtr.ExecuteStream(ctx, provider.ChatRequest{Model: "m"}, "p")
+			if err != nil {
+				t.Fatalf("ExecuteStream() = %v", err)
+			}
+			select {
+			case chunk := <-chunks:
+				if chunk.Err != nil || len(chunk.Choices) != 1 {
+					t.Fatalf("first chunk = %+v, want content", chunk)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("stream did not send the first chunk")
+			}
+			if breaker.State("p") != CircuitHalfOpen || breaker.Available("p") {
+				t.Fatal("first chunk resolved the half-open probe")
+			}
+			if got := len(recorder.Ended()); got != before {
+				t.Fatal("first chunk ended the provider span")
+			}
+
+			if tc.err == context.Canceled {
+				cancel()
+			} else {
+				finish <- tc.err
+			}
+			if n, err := collect(t, chunks); n != 0 || !errors.Is(err, tc.err) {
+				t.Fatalf("remaining stream = %d chunks, %v; want terminal error %v", n, err, tc.err)
+			}
+			if got := breaker.State("p"); got != tc.wantState {
+				t.Fatalf("breaker state = %s, want %s", got, tc.wantState)
+			}
+			if got := breaker.Available("p"); got != tc.wantAvailable {
+				t.Fatalf("breaker available = %v, want %v", got, tc.wantAvailable)
+			}
+			ended := recorder.Ended()[before:]
+			if len(ended) != 1 || ended[0].Name() != "llm.provider.call" {
+				t.Fatalf("ended spans = %v, want one provider span", ended)
+			}
+			if got := ended[0].Status().Code; got != tc.wantStatus {
+				t.Fatalf("provider span status = %v, want %v", got, tc.wantStatus)
+			}
+		})
 	}
 }
 

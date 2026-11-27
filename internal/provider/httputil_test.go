@@ -115,6 +115,27 @@ func TestParseRetryAfter(t *testing.T) {
 	}
 }
 
+func TestParseRetryAfterMillisecondHeaders(t *testing.T) {
+	headers := make(http.Header)
+	headers.Set("Retry-After", "6")
+	headers.Set("X-Ms-Retry-After-Ms", "1200")
+	headers.Set("Retry-After-Ms", "800")
+	for _, tc := range []struct {
+		ms   string
+		want time.Duration
+	}{
+		{"800", 800 * time.Millisecond},
+		{"invalid", 1200 * time.Millisecond},
+		{"NaN", 1200 * time.Millisecond},
+		{"1e100", time.Duration(1<<63 - 1)},
+	} {
+		headers.Set("Retry-After-Ms", tc.ms)
+		if got := parseRetryAfter(headers, time.Now()); got != tc.want {
+			t.Errorf("Retry-After-Ms %q: got %s, want %s", tc.ms, got, tc.want)
+		}
+	}
+}
+
 func TestReadLimitedRejectsOversizedBody(t *testing.T) {
 	if _, err := readLimited(strings.NewReader("abcdef"), 5); !errors.Is(err, errResponseTooLarge) {
 		t.Fatalf("err = %v", err)

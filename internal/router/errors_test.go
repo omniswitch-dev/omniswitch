@@ -110,19 +110,19 @@ func TestIsRetryable(t *testing.T) {
 }
 
 func TestRetryWait(t *testing.T) {
-	if delay, ok := retryWait("100ms", 0, errors.New("boom")); !ok || delay != 100*time.Millisecond {
+	if delay, ok := retryWait(Route{RetryBackoff: "100ms"}, 0, errors.New("boom")); !ok || delay != 100*time.Millisecond {
 		t.Fatalf("plain error: retryWait() = %v, %v; want 100ms, true", delay, ok)
 	}
 	hinted := &provider.UpstreamError{Op: "x", StatusCode: 429, RetryAfter: 2 * time.Second}
-	if delay, ok := retryWait("100ms", 0, hinted); !ok || delay != 2*time.Second {
+	if delay, ok := retryWait(Route{RetryBackoff: "100ms"}, 0, hinted); !ok || delay != 2*time.Second {
 		t.Fatalf("Retry-After 2s: retryWait() = %v, %v; want 2s, true", delay, ok)
 	}
 	short := &provider.UpstreamError{Op: "x", StatusCode: 429, RetryAfter: time.Millisecond}
-	if delay, ok := retryWait("100ms", 1, short); !ok || delay != 200*time.Millisecond {
+	if delay, ok := retryWait(Route{RetryBackoff: "100ms"}, 1, short); !ok || delay != 200*time.Millisecond {
 		t.Fatalf("short Retry-After: retryWait() = %v, %v; want the 200ms backoff, true", delay, ok)
 	}
 	long := &provider.UpstreamError{Op: "x", StatusCode: 429, RetryAfter: time.Minute}
-	if _, ok := retryWait("100ms", 0, fmt.Errorf("wrapped: %w", long)); ok {
+	if _, ok := retryWait(Route{RetryBackoff: "100ms"}, 0, fmt.Errorf("wrapped: %w", long)); ok {
 		t.Fatal("Retry-After 1m: retryWait() ok = true, want false so the next provider is tried")
 	}
 }
@@ -205,6 +205,26 @@ func TestServerErrorsStillOpenCircuit(t *testing.T) {
 	}
 	if state := rtr.breakers.State("primary"); state != CircuitOpen {
 		t.Fatalf("circuit state after server errors = %s, want open", state)
+	}
+}
+
+func TestRetryBackoffModes(t *testing.T) {
+	for _, tc := range []struct {
+		mode BackoffMode
+		want time.Duration
+	}{
+		{"", 400 * time.Millisecond},
+		{BackoffLinear, 400 * time.Millisecond},
+		{BackoffConstant, 100 * time.Millisecond},
+		{BackoffExponential, 800 * time.Millisecond},
+	} {
+		route := Route{RetryBackoff: "100ms", RetryBackoffMode: tc.mode}
+		if got := retryBackoff(route, 3); got != tc.want {
+			t.Errorf("mode %q, retry 4: got %s, want %s", tc.mode, got, tc.want)
+		}
+	}
+	if got := retryBackoff(Route{RetryBackoffMode: BackoffExponential}, 20); got != maxExponentialBackoff {
+		t.Errorf("exponential cap: got %s, want %s", got, maxExponentialBackoff)
 	}
 }
 

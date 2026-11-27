@@ -3,10 +3,12 @@ package router
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/omniswitch-dev/omniswitch/internal/provider"
@@ -17,6 +19,17 @@ import (
 // against that provider so the next provider in the fallback chain is tried
 // at once instead of holding the request open.
 const maxRetryAfterWait = 10 * time.Second
+
+// BackoffMode controls how the retry delay changes on subsequent attempts.
+type BackoffMode string
+
+const (
+	BackoffConstant    BackoffMode = "constant"
+	BackoffLinear      BackoffMode = "linear"
+	BackoffExponential BackoffMode = "exponential"
+)
+
+const maxExponentialBackoff = 10 * time.Second
 
 // statusCodePattern reads an HTTP status from the text of an error that is
 // not a *provider.UpstreamError, for example "status 429" or "status code
@@ -57,8 +70,7 @@ func transientStatus(code int) bool {
 }
 
 // isRetryable reports whether err is worth another attempt against the same
-// provider. The caller's provider loop still falls back to the next provider
-// when it is not.
+// provider. Fallback policy is evaluated separately.
 func isRetryable(err error, codes []int) bool {
 	if err == nil {
 		return false
@@ -80,12 +92,23 @@ func isRetryable(err error, codes []int) bool {
 	return known && slices.Contains(codes, code)
 }
 
+// allowsFallback applies only after a provider call returned an error.
+// Unavailable providers and unsupported endpoint types are skipped before
+// the call, regardless of this policy.
+func allowsFallback(err error, codes []int) bool {
+	if len(codes) == 0 {
+		return true
+	}
+	code, known := upstreamStatus(err)
+	return known && slices.Contains(codes, code)
+}
+
 // retryWait returns the delay before the next attempt against the same
 // provider and whether that attempt should happen. The route backoff is the
 // minimum; an upstream Retry-After hint can extend it up to
 // maxRetryAfterWait. A longer hint stops the retries for this provider.
-func retryWait(backoff string, attempt int, err error) (time.Duration, bool) {
-	delay := retryBackoff(backoff, attempt)
+func retryWait(route Route, attempt int, err error) (time.Duration, bool) {
+	delay := retryBackoff(route, attempt)
 	var upstream *provider.UpstreamError
 	if errors.As(err, &upstream) && upstream.RetryAfter > 0 {
 		if upstream.RetryAfter > maxRetryAfterWait {
@@ -96,6 +119,28 @@ func retryWait(backoff string, attempt int, err error) (time.Duration, bool) {
 		}
 	}
 	return delay, true
+}
+
+func retryBackoff(route Route, attempt int) time.Duration {
+	base, err := time.ParseDuration(strings.TrimSpace(route.RetryBackoff))
+	if err != nil || base <= 0 {
+		base = 200 * time.Millisecond
+	}
+	switch route.RetryBackoffMode {
+	case BackoffConstant:
+		return base
+	case BackoffExponential:
+		delay := min(base, maxExponentialBackoff)
+		for i := 0; i < attempt && delay < maxExponentialBackoff; i++ {
+			delay = min(delay*2, maxExponentialBackoff)
+		}
+		return delay
+	default:
+		if time.Duration(attempt) >= time.Duration(math.MaxInt64)/base {
+			return time.Duration(math.MaxInt64)
+		}
+		return base * time.Duration(attempt+1)
+	}
 }
 
 // countsAsProviderFailure reports whether err says something about the

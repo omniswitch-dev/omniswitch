@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -82,8 +83,8 @@ type UpstreamError struct {
 	Op string
 	// StatusCode is the upstream HTTP status code.
 	StatusCode int
-	// RetryAfter is the server's back-off hint (Retry-After or
-	// retry-after-ms headers); zero when absent.
+	// RetryAfter is the server's back-off hint from HTTP retry headers.
+	// It is zero when absent.
 	RetryAfter time.Duration
 	// Body is the upstream error body, truncated to maxErrorBodyBytes.
 	Body string
@@ -120,33 +121,34 @@ func readErrorBody(r io.Reader) (string, bool) {
 	return string(data), false
 }
 
-// parseRetryAfter understands Retry-After as delta-seconds or an HTTP date,
-// and the millisecond variant retry-after-ms sent by OpenAI and Azure.
+// parseRetryAfter prefers millisecond headers and accepts Retry-After as
+// delta seconds or an HTTP date.
 func parseRetryAfter(header http.Header, now time.Time) time.Duration {
-	if header == nil {
-		return 0
-	}
-	if value := strings.TrimSpace(header.Get("Retry-After-Ms")); value != "" {
-		if ms, err := strconv.ParseFloat(value, 64); err == nil && ms > 0 {
-			return time.Duration(ms * float64(time.Millisecond))
+	for _, name := range []string{"Retry-After-Ms", "X-Ms-Retry-After-Ms"} {
+		if delay := parseRetryDelay(header.Get(name), time.Millisecond); delay > 0 {
+			return delay
 		}
 	}
 	value := strings.TrimSpace(header.Get("Retry-After"))
-	if value == "" {
-		return 0
+	if delay := parseRetryDelay(value, time.Second); delay > 0 {
+		return delay
 	}
-	if seconds, err := strconv.ParseFloat(value, 64); err == nil {
-		if seconds <= 0 {
-			return 0
-		}
-		return time.Duration(seconds * float64(time.Second))
-	}
-	if when, err := http.ParseTime(value); err == nil {
-		if d := when.Sub(now); d > 0 {
-			return d
-		}
+	if when, err := http.ParseTime(value); err == nil && when.After(now) {
+		return when.Sub(now)
 	}
 	return 0
+}
+
+func parseRetryDelay(value string, unit time.Duration) time.Duration {
+	number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || number <= 0 || math.IsNaN(number) || math.IsInf(number, 0) {
+		return 0
+	}
+	nanos := number * float64(unit)
+	if nanos >= float64(math.MaxInt64) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(nanos)
 }
 
 // errResponseTooLarge is returned when a successful upstream body exceeds
