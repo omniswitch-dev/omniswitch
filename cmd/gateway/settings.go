@@ -484,6 +484,9 @@ func mergeRoute(base, override router.Route) router.Route {
 	if override.Fallbacks != nil {
 		base.Fallbacks = override.Fallbacks
 	}
+	if override.FallbackTargets != nil {
+		base.FallbackTargets = override.FallbackTargets
+	}
 	if override.MaxRetries > 0 {
 		base.MaxRetries = override.MaxRetries
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/omniswitch-dev/omniswitch/internal/provider"
+	"github.com/omniswitch-dev/omniswitch/internal/router"
 	"github.com/omniswitch-dev/omniswitch/internal/store"
 )
 
@@ -209,7 +210,7 @@ func (h *Handler) finishBudgetCharge(ctx context.Context, keyID string, pending 
 // estimateChatBudget estimates the cost and tokens of a chat request from
 // the request size and its output limit, priced like the gateway prices the
 // response. An unknown price yields a zero cost estimate.
-func (h *Handler) estimateChatBudget(req provider.ChatRequest, providerHint string) budgetAmount {
+func (h *Handler) estimateChatBudget(ctx context.Context, activeRouter *router.Router, req provider.ChatRequest, providerHint string) budgetAmount {
 	input := estimateTextTokens(req.Messages) + estimateTextTokens(req.Tools) + 4*len(req.Messages)
 	output := defaultEstimatedOutputTokens
 	if req.MaxCompletionTokens != nil {
@@ -223,20 +224,20 @@ func (h *Handler) estimateChatBudget(req provider.ChatRequest, providerHint stri
 	if output > maxEstimatedOutputTokens {
 		output = maxEstimatedOutputTokens
 	}
-	return h.priceEstimate(req.Model, providerHint, input, output)
+	return h.priceEstimate(ctx, activeRouter, req.Model, providerHint, input, output)
 }
 
 // estimateInputBudget estimates a request that only has input tokens
 // (embeddings, rerank).
-func (h *Handler) estimateInputBudget(model, providerHint string, input ...any) budgetAmount {
+func (h *Handler) estimateInputBudget(ctx context.Context, activeRouter *router.Router, model, providerHint string, input ...any) budgetAmount {
 	tokens := 0
 	for _, value := range input {
 		tokens += estimateTextTokens(value)
 	}
-	return h.priceEstimate(model, providerHint, tokens, 0)
+	return h.priceEstimate(ctx, activeRouter, model, providerHint, tokens, 0)
 }
 
-func (h *Handler) priceEstimate(model, providerHint string, input, output int) budgetAmount {
+func (h *Handler) priceEstimate(ctx context.Context, activeRouter *router.Router, model, providerHint string, input, output int) budgetAmount {
 	usage := provider.Usage{PromptTokens: input, CompletionTokens: output, TotalTokens: input + output}
 	var cost float64
 	switch {
@@ -255,8 +256,34 @@ func (h *Handler) priceEstimate(model, providerHint string, input, output int) b
 				}
 			}
 		}
+		if activeRouter != nil {
+			cost = max(cost, h.estimateFallbackCost(ctx, activeRouter, model, usage))
+		}
 	}
 	return budgetAmount{Cost: cost, Tokens: int64(input + output)}
+}
+
+// estimateFallbackCost reserves for the priciest allowed, registered backup
+// with a catalog price. The normal usage accounting settles the reservation.
+func (h *Handler) estimateFallbackCost(ctx context.Context, activeRouter *router.Router, model string, usage provider.Usage) float64 {
+	route, _ := activeRouter.RouteFor(model)
+	if route.Strategy == router.StrategyDirect {
+		return 0
+	}
+	identity, _ := IdentityFromContext(ctx)
+	var cost float64
+	for _, target := range route.FallbackTargets {
+		backend, err := h.registry.Get(target.Provider)
+		if err != nil || !identity.AllowsProvider(backend.Name()) {
+			continue
+		}
+		name := backend.Name()
+		if alias, ok := backend.(*provider.AliasProvider); ok {
+			name = alias.ProviderType()
+		}
+		cost = max(cost, provider.EstimateCost(name, target.Model, usage))
+	}
+	return cost
 }
 
 // estimateTextTokens approximates the token count of a JSON-encodable value

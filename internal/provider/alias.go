@@ -31,6 +31,11 @@ func (p *AliasProvider) Name() string {
 	return p.name
 }
 
+// ProviderType is the upstream adapter name used to look up catalog prices.
+func (p *AliasProvider) ProviderType() string {
+	return p.inner.Name()
+}
+
 func (p *AliasProvider) Models() []ModelInfo {
 	innerModels := p.inner.Models()
 	out := make([]ModelInfo, 0, len(innerModels))

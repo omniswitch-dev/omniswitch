@@ -38,8 +38,9 @@ func TestApplyHotConfigSwapsRoutesAndGuardrails(t *testing.T) {
 	cfg := gatewayconfig.Config{
 		Routes: map[string]router.Route{
 			"new-model": {
-				Provider: "@openai",
-				Variants: []router.Variant{{Name: "v1", Provider: "@openai", Model: "@openai/gpt-4o", Weight: 100}},
+				Provider:        "@openai",
+				Variants:        []router.Variant{{Name: "v1", Provider: "@openai", Model: "@openai/gpt-4o", Weight: 100}},
+				FallbackTargets: []router.FallbackTarget{{Provider: "anthropic", Model: "claude-sonnet-4-20250514"}},
 			},
 		},
 	}
@@ -51,8 +52,8 @@ func TestApplyHotConfigSwapsRoutesAndGuardrails(t *testing.T) {
 	prev := map[string]router.Route{"old-model": {Provider: "@openai"}}
 	_, gr2 := applyHotConfig(cfg, rtr, gw, base, prev)
 
-	if _, ok := rtr.RouteFor("new-model"); !ok {
-		t.Fatalf("expected new-model route after reload")
+	if route, ok := rtr.RouteFor("new-model"); !ok || len(route.FallbackTargets) != 1 || route.FallbackTargets[0].Provider != "anthropic" {
+		t.Fatalf("expected new-model route with backup after reload, got %+v", route)
 	}
 	if _, ok := rtr.RouteFor("old-model"); ok {
 		t.Fatalf("expected old-model route removed after reload")

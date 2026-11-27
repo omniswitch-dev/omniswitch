@@ -197,6 +197,37 @@ Retries, fallbacks and timeouts:
 - An invalid CEL `condition` is logged once when routes load, and that
   variant never matches.
 
+### Fail over to a different model
+
+Use `fallback_targets` when a backup needs its own upstream model ID. This
+route accepts `support-chat` from clients and tries OpenAI first, followed by
+Anthropic. Set `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` to register the two
+providers.
+
+```yaml
+routes:
+  support-chat:
+    variants:
+      - {provider: openai, model: gpt-4o-mini, weight: 100}
+    fallback_targets:
+      - {provider: anthropic, model: claude-sonnet-4-20250514}
+    max_retries: 1
+    timeout: 15s
+```
+
+- Each target specifies a registered `provider` or account such as `@backup`
+  and its upstream `model`. The router tries targets in order, after the
+  primary and any provider-only `fallbacks` that reuse the primary model ID.
+- Provider allowlists and circuit breakers apply to each target. A request
+  with an `x-omniswitch-provider` override bypasses the chain. Use a strategy
+  that supports failover when configuring `fallback_targets`.
+- Chat streams can switch targets before the first upstream chunk. Budget
+  preflight for chat, embeddings, and rerank includes the highest known
+  price of the allowed, registered backup models. The reservation settles
+  against the usage reported by the provider.
+- Choose backups that support the request's features. For embeddings, use
+  compatible vector spaces when querying an existing index.
+
 ## Provider Accounts
 
 Provider accounts create virtual providers without putting secrets in config.

@@ -35,8 +35,8 @@ func TestProviderAllowlistAcrossInference(t *testing.T) {
 	rt.SetRoute("restricted-alias", router.Route{Variants: []router.Variant{
 		{Provider: "private", Model: "private-model", Weight: 1},
 	}})
-	rt.SetRoute("embed", router.Route{Provider: "private", Fallbacks: []string{"embeddings"}})
-	rt.SetRoute("rank", router.Route{Provider: "private", Fallbacks: []string{"rerank"}})
+	rt.SetRoute("embed", router.Route{Provider: "private", FallbackTargets: []router.FallbackTarget{{Provider: "embeddings", Model: "embedding-model"}}})
+	rt.SetRoute("rank", router.Route{Provider: "private", FallbackTargets: []router.FallbackTarget{{Provider: "rerank", Model: "rerank-model"}}})
 	h := New(registry, rt, st, nil)
 	routes := http.NewServeMux()
 	routes.HandleFunc("/v1/chat/completions", h.ChatCompletions)
@@ -65,8 +65,8 @@ func TestProviderAllowlistAcrossInference(t *testing.T) {
 		{"no eligible variant", "/v1/chat/completions", `{"model":"restricted-alias","messages":[{"role":"user","content":"hello"}]}`, "", "provider_access_denied", 403},
 		{"responses stream denied", "/v1/responses", `{"model":"private-model","input":"hello","stream":true}`, "", "provider_access_denied", 403},
 		{"messages allowed", "/v1/messages", `{"model":"approved-model","max_tokens":8,"messages":[{"role":"user","content":"hello"}]}`, "OpenAI", "approved response", 200},
-		{"embeddings fallback", "/v1/embeddings", `{"model":"embed","input":"hello"}`, "", "embedding", 200},
-		{"rerank fallback", "/v1/rerank", `{"model":"rank","query":"hello","documents":["hi"]}`, "", "results", 200},
+		{"embeddings fallback", "/v1/embeddings", `{"model":"embed","input":"hello"}`, "", `"model":"embedding-model"`, 200},
+		{"rerank fallback", "/v1/rerank", `{"model":"rank","query":"hello","documents":["hi"]}`, "", `"model":"rerank-model"`, 200},
 		{"embeddings denied", "/v1/embeddings", `{"model":"private-model","input":"hello"}`, "", "provider_access_denied", 403},
 		{"rerank denied", "/v1/rerank", `{"model":"private-model","query":"hello","documents":["hi"]}`, "", "provider_access_denied", 403},
 		{"A2A denied", "/a2a", `{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"parts":[{"text":"hello"}]},"metadata":{"model":"private-model"}}}`, "", "inference failed (HTTP 403)", 200},

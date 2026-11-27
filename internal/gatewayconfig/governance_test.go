@@ -58,3 +58,31 @@ func TestPromptEnrichmentConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFallbackTargetsConfigValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, route, wantError string
+	}{
+		{"model and provider", `"fallback_targets":[{"provider":"@backup","model":"backup-model"}]`, ""},
+		{"missing provider", `"fallback_targets":[{"model":"backup-model"}]`, "fallback_targets[0].provider"},
+		{"blank model", `"fallback_targets":[{"provider":"@backup","model":" "}]`, "fallback_targets[0].model"},
+		{"direct route", `"strategy":"direct","fallback_targets":[{"provider":"@backup","model":"backup-model"}]`, "direct strategy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(`{"routes":{"support":{"provider":"primary",`+tc.route+`}}}`), ".json")
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("error = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets := cfg.Routes["support"].FallbackTargets
+			if len(targets) != 1 || targets[0].Provider != "@backup" || targets[0].Model != "backup-model" {
+				t.Fatalf("fallback targets = %v", targets)
+			}
+		})
+	}
+}

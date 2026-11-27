@@ -6,6 +6,13 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+### Model failover
+
+- Set `fallback_targets` to try ordered provider and model pairs behind a single
+  client-facing alias. Explicit targets work with provider allowlists, circuit
+  breakers, and streaming failover before the first upstream chunk. Budget
+  estimates for chat, embeddings, and rerank include known backup prices.
+
 ### Provider access for workload keys
 
 - Set `allowed_providers` on API keys to limit which registered upstreams can

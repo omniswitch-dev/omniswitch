@@ -38,7 +38,13 @@ func (h *Handler) Embeddings(w http.ResponseWriter, r *http.Request) {
 		writeProviderError(w, "", router.ErrProviderAccessDenied)
 		return
 	}
-	reservation, verdict := h.reserveBudget(r.Context(), keyID, h.estimateInputBudget(request.Model, providerHint, request.Input))
+	activeRouter, _, err := h.requestRouter(r.Context(), r)
+	if err != nil {
+		w.Header().Set("x-omniswitch-trace-id", traceID)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reservation, verdict := h.reserveBudget(r.Context(), keyID, h.estimateInputBudget(r.Context(), activeRouter, request.Model, providerHint, request.Input))
 	if verdict.rejected() {
 		w.Header().Set("x-omniswitch-trace-id", traceID)
 		writeBudgetVerdict(w, verdict)
@@ -59,12 +65,6 @@ func (h *Handler) Embeddings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	}
-	activeRouter, _, err := h.requestRouter(r.Context(), r)
-	if err != nil {
-		w.Header().Set("x-omniswitch-trace-id", traceID)
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
 	}
 	response, meta, err := activeRouter.Embeddings(r.Context(), request, providerHint)
 	if err != nil {

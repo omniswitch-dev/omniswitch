@@ -115,7 +115,7 @@ func TestBudgetConcurrentRequestsCannotOverspend(t *testing.T) {
 			handler := New(registry, router.New(registry), st, guardrail.NewEngine())
 			handler.SetSemanticCache(0)
 			chain := NewAuthMiddleware(st, true).Wrap(http.HandlerFunc(handler.ChatCompletions))
-			estimate := handler.estimateChatBudget(provider.ChatRequest{Model: "gpt-4o-mini", MaxTokens: intPtr(1000), Messages: []provider.Message{{Role: "user", Content: "hello"}}}, "")
+			estimate := handler.estimateChatBudget(context.Background(), handler.router, provider.ChatRequest{Model: "gpt-4o-mini", MaxTokens: intPtr(1000), Messages: []provider.Message{{Role: "user", Content: "hello"}}}, "")
 			if estimate.Cost < cost {
 				t.Fatalf("estimate %v is below the actual cost %v", estimate.Cost, cost)
 			}

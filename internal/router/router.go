@@ -42,6 +42,7 @@ type Route struct {
 	Strategy        Strategy           `json:"strategy,omitempty" yaml:"strategy,omitempty"`
 	Provider        string             `json:"provider" yaml:"provider"`
 	Fallbacks       []string           `json:"fallbacks,omitempty" yaml:"fallbacks,omitempty"`
+	FallbackTargets []FallbackTarget   `json:"fallback_targets,omitempty" yaml:"fallback_targets,omitempty"`
 	MaxRetries      int                `json:"max_retries,omitempty" yaml:"max_retries,omitempty"`
 	RetryBackoff    string             `json:"retry_backoff,omitempty" yaml:"retry_backoff,omitempty"`
 	RetryCodes      []int              `json:"retry_codes,omitempty" yaml:"retry_codes,omitempty"`
@@ -53,6 +54,12 @@ type Route struct {
 	Variants        []Variant          `json:"variants,omitempty" yaml:"variants,omitempty"`
 	PrependMessages []provider.Message `json:"prepend_messages,omitempty" yaml:"prepend_messages,omitempty"`
 	AppendMessages  []provider.Message `json:"append_messages,omitempty" yaml:"append_messages,omitempty"`
+}
+
+// FallbackTarget specifies the model to use on a backup provider account.
+type FallbackTarget struct {
+	Provider string `json:"provider" yaml:"provider"`
+	Model    string `json:"model" yaml:"model"`
 }
 
 type Variant struct {
@@ -313,13 +320,14 @@ func (r *Router) ShadowProviderForModel(model string) string {
 // implement embeddings are skipped so mixed fallback chains remain useful.
 func (r *Router) Embeddings(ctx context.Context, req provider.EmbeddingRequest, providerHint string) (provider.EmbeddingResponse, provider.ProviderMeta, error) {
 	route, hasRoute := r.routeFor(req.Model)
-	providers, model, err := r.requestProviders(ctx, provider.ChatRequest{Model: req.Model}, providerHint, route, hasRoute)
+	targets, err := r.requestTargets(ctx, provider.ChatRequest{Model: req.Model}, providerHint, route, hasRoute)
 	if err != nil {
 		return provider.EmbeddingResponse{}, provider.ProviderMeta{}, err
 	}
-	req.Model = model
 	var lastErr error
-	for index, current := range providers {
+	for _, target := range targets {
+		current := target.provider
+		req.Model = target.model
 		embeddingProvider, ok := current.(provider.EmbeddingProvider)
 		if !ok {
 			lastErr = fmt.Errorf("provider %q does not support embeddings", current.Name())
@@ -336,7 +344,7 @@ func (r *Router) Embeddings(ctx context.Context, req provider.EmbeddingRequest, 
 		if err == nil {
 			admission.Success()
 			r.recordLatency(current.Name(), meta.Latency)
-			meta.Fallback = index > 0
+			meta.Fallback = target.fallback
 			if meta.Model == "" {
 				meta.Model = req.Model
 			}
@@ -354,12 +362,14 @@ func (r *Router) Embeddings(ctx context.Context, req provider.EmbeddingRequest, 
 func (r *Router) ImageGeneration(ctx context.Context, req provider.ImageRequest, providerHint string) (provider.ImageResponse, provider.ProviderMeta, error) {
 	logicalModel := req.Model
 	route, hasRoute := r.routeFor(logicalModel)
-	providers, err := r.resolveProviders(ctx, logicalModel, req.Model, providerHint, route, hasRoute && providerHint == "", true)
+	targets, err := r.resolveTargets(ctx, logicalModel, req.Model, providerHint, route, hasRoute && providerHint == "", true)
 	if err != nil {
 		return provider.ImageResponse{}, provider.ProviderMeta{}, err
 	}
 	var lastErr error
-	for index, current := range providers {
+	for _, target := range targets {
+		current := target.provider
+		req.Model = target.model
 		imageProvider, ok := current.(provider.ImageProvider)
 		if !ok {
 			lastErr = fmt.Errorf("provider %q does not support image generation", current.Name())
@@ -376,7 +386,7 @@ func (r *Router) ImageGeneration(ctx context.Context, req provider.ImageRequest,
 		if err == nil {
 			admission.Success()
 			r.recordLatency(current.Name(), meta.Latency)
-			meta.Fallback = index > 0
+			meta.Fallback = target.fallback
 			if meta.Model == "" {
 				meta.Model = req.Model
 			}
@@ -394,12 +404,14 @@ func (r *Router) ImageGeneration(ctx context.Context, req provider.ImageRequest,
 func (r *Router) Transcription(ctx context.Context, req provider.TranscriptionRequest, providerHint string) (provider.TranscriptionResponse, provider.ProviderMeta, error) {
 	logicalModel := req.Model
 	route, hasRoute := r.routeFor(logicalModel)
-	providers, err := r.resolveProviders(ctx, logicalModel, req.Model, providerHint, route, hasRoute && providerHint == "", true)
+	targets, err := r.resolveTargets(ctx, logicalModel, req.Model, providerHint, route, hasRoute && providerHint == "", true)
 	if err != nil {
 		return provider.TranscriptionResponse{}, provider.ProviderMeta{}, err
 	}
 	var lastErr error
-	for index, current := range providers {
+	for _, target := range targets {
+		current := target.provider
+		req.Model = target.model
 		audioProvider, ok := current.(provider.AudioProvider)
 		if !ok {
 			lastErr = fmt.Errorf("provider %q does not support audio transcription", current.Name())
@@ -416,7 +428,7 @@ func (r *Router) Transcription(ctx context.Context, req provider.TranscriptionRe
 		if err == nil {
 			admission.Success()
 			r.recordLatency(current.Name(), meta.Latency)
-			meta.Fallback = index > 0
+			meta.Fallback = target.fallback
 			if meta.Model == "" {
 				meta.Model = req.Model
 			}
@@ -434,12 +446,14 @@ func (r *Router) Transcription(ctx context.Context, req provider.TranscriptionRe
 func (r *Router) Speech(ctx context.Context, req provider.SpeechRequest, providerHint string) (io.ReadCloser, string, provider.ProviderMeta, error) {
 	logicalModel := req.Model
 	route, hasRoute := r.routeFor(logicalModel)
-	providers, err := r.resolveProviders(ctx, logicalModel, req.Model, providerHint, route, hasRoute && providerHint == "", true)
+	targets, err := r.resolveTargets(ctx, logicalModel, req.Model, providerHint, route, hasRoute && providerHint == "", true)
 	if err != nil {
 		return nil, "", provider.ProviderMeta{}, err
 	}
 	var lastErr error
-	for index, current := range providers {
+	for _, target := range targets {
+		current := target.provider
+		req.Model = target.model
 		audioProvider, ok := current.(provider.AudioProvider)
 		if !ok {
 			lastErr = fmt.Errorf("provider %q does not support audio speech", current.Name())
@@ -455,7 +469,7 @@ func (r *Router) Speech(ctx context.Context, req provider.SpeechRequest, provide
 		if err == nil {
 			admission.Success()
 			r.recordLatency(current.Name(), meta.Latency)
-			meta.Fallback = index > 0
+			meta.Fallback = target.fallback
 			if meta.Model == "" {
 				meta.Model = req.Model
 			}
@@ -487,13 +501,14 @@ func (c *cancelReadCloser) Close() error {
 // skipped in a fallback chain.
 func (r *Router) Rerank(ctx context.Context, req provider.RerankRequest, providerHint string) (provider.RerankResponse, provider.ProviderMeta, error) {
 	route, hasRoute := r.routeFor(req.Model)
-	providers, model, err := r.requestProviders(ctx, provider.ChatRequest{Model: req.Model}, providerHint, route, hasRoute)
+	targets, err := r.requestTargets(ctx, provider.ChatRequest{Model: req.Model}, providerHint, route, hasRoute)
 	if err != nil {
 		return provider.RerankResponse{}, provider.ProviderMeta{}, err
 	}
-	req.Model = model
 	var lastErr error
-	for index, current := range providers {
+	for _, target := range targets {
+		current := target.provider
+		req.Model = target.model
 		rerankProvider, ok := current.(provider.RerankProvider)
 		if !ok {
 			lastErr = fmt.Errorf("provider %q does not support rerank", current.Name())
@@ -510,7 +525,7 @@ func (r *Router) Rerank(ctx context.Context, req provider.RerankRequest, provide
 		if err == nil {
 			admission.Success()
 			r.recordLatency(current.Name(), meta.Latency)
-			meta.Fallback = index > 0
+			meta.Fallback = target.fallback
 			if meta.Model == "" {
 				meta.Model = req.Model
 			}
@@ -529,18 +544,18 @@ func (r *Router) Rerank(ctx context.Context, req provider.RerankRequest, provide
 // handling retries and fallbacks automatically.
 func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, providerHint string) (provider.ChatResponse, provider.ProviderMeta, error) {
 	route, hasRoute := r.routeFor(req.Model)
-	providers, model, err := r.requestProviders(ctx, req, providerHint, route, hasRoute)
+	targets, err := r.requestTargets(ctx, req, providerHint, route, hasRoute)
 	if err != nil {
 		return provider.ChatResponse{}, provider.ProviderMeta{}, err
 	}
-	req.Model = model
-
 	var lastErr error
-	for i, prov := range providers {
+	for _, target := range targets {
+		prov := target.provider
+		req.Model = target.model
 		admission, allowed := r.allowProvider(prov.Name())
 		if !allowed {
 			lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
-			traceSkippedProvider(ctx, prov.Name(), req.Model, lastErr)
+			traceSkippedProvider(ctx, prov.Name(), req.Model, target.fallback, lastErr)
 			continue
 		}
 		maxRetries := route.MaxRetries + 1
@@ -553,14 +568,14 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 				break
 			}
 			callCtx, cancel := withRouteTimeout(ctx, route.Timeout)
-			callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, attempt, i > 0, false)
+			callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, attempt, target.fallback, false)
 			resp, meta, err := prov.ChatCompletion(callCtx, req)
 			cancel()
 			if err == nil {
 				admission.Success()
 				r.recordLatency(prov.Name(), meta.Latency)
 				meta.Retries = attempt
-				meta.Fallback = i > 0
+				meta.Fallback = target.fallback
 				if meta.Model == "" {
 					meta.Model = req.Model
 				}
@@ -604,15 +619,15 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 
 func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, providerHint string) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
 	route, hasRoute := r.routeFor(req.Model)
-	providers, model, err := r.requestProviders(ctx, req, providerHint, route, hasRoute)
+	targets, err := r.requestTargets(ctx, req, providerHint, route, hasRoute)
 	if err != nil {
 		return nil, provider.ProviderMeta{}, err
 	}
-	req.Model = model
-
 	timeout := routeTimeout(route.Timeout)
 	var lastErr error
-	for i, prov := range providers {
+	for _, target := range targets {
+		prov := target.provider
+		req.Model = target.model
 		admission, allowed := r.allowProvider(prov.Name())
 		if !allowed {
 			lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
@@ -628,12 +643,12 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 				if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
 					break
 				}
-				chunks, meta, err := r.startStream(ctx, prov.Name(), streamer, req, timeout, attempt, i > 0)
+				chunks, meta, err := r.startStream(ctx, prov.Name(), streamer, req, timeout, attempt, target.fallback)
 				if err == nil {
 					admission.Success()
 					r.recordLatency(prov.Name(), meta.Latency)
 					meta.Retries = attempt
-					meta.Fallback = i > 0
+					meta.Fallback = target.fallback
 					if meta.Model == "" {
 						meta.Model = req.Model
 					}
@@ -661,13 +676,13 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 		}
 
 		callCtx, cancel := withRouteTimeout(ctx, route.Timeout)
-		callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, 0, i > 0, false)
+		callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, 0, target.fallback, false)
 		resp, meta, err := prov.ChatCompletion(callCtx, req)
 		cancel()
 		if err == nil {
 			admission.Success()
 			r.recordLatency(prov.Name(), meta.Latency)
-			meta.Fallback = i > 0
+			meta.Fallback = target.fallback
 			if meta.Model == "" {
 				meta.Model = req.Model
 			}
@@ -894,8 +909,8 @@ func finishProviderSpan(span oteltrace.Span, meta provider.ProviderMeta, err err
 	span.SetStatus(codes.Ok, "")
 }
 
-func traceSkippedProvider(ctx context.Context, providerName, model string, err error) {
-	_, span := startProviderSpan(ctx, providerName, model, 0, false, false)
+func traceSkippedProvider(ctx context.Context, providerName, model string, fallback bool, err error) {
+	_, span := startProviderSpan(ctx, providerName, model, 0, fallback, false)
 	defer span.End()
 	span.RecordError(err)
 	span.SetStatus(codes.Error, err.Error())
@@ -1000,10 +1015,16 @@ func errorString(err error) string {
 	return err.Error()
 }
 
-// requestProviders selects a weighted variant before resolving the remaining
+type providerTarget struct {
+	provider provider.Provider
+	model    string
+	fallback bool
+}
+
+// requestTargets selects a weighted variant before resolving the remaining
 // route candidates. A policy-filtered variant cannot send an otherwise
 // unconfigured alias through the implicit model-name guess.
-func (r *Router) requestProviders(ctx context.Context, req provider.ChatRequest, hint string, route Route, hasRoute bool) ([]provider.Provider, string, error) {
+func (r *Router) requestTargets(ctx context.Context, req provider.ChatRequest, hint string, route Route, hasRoute bool) ([]providerTarget, error) {
 	model := req.Model
 	useRoute := hint == "" && hasRoute
 	allowImplicit := true
@@ -1017,66 +1038,81 @@ func (r *Router) requestProviders(ctx context.Context, req provider.ChatRequest,
 			}
 		}
 	}
-	providers, err := r.resolveProviders(ctx, req.Model, model, hint, route, useRoute, allowImplicit)
-	return providers, model, err
+	return r.resolveTargets(ctx, req.Model, model, hint, route, useRoute, allowImplicit)
 }
 
-// resolveProviders returns the ordered list of permitted providers to try.
-func (r *Router) resolveProviders(ctx context.Context, logicalModel, model, hint string, route Route, useRoute, allowImplicit bool) ([]provider.Provider, error) {
-	providers, err := r.providerCandidates(ctx, model, hint, route, useRoute, allowImplicit)
-	if hint == "" && err == nil {
-		providers = r.applyStrategy(logicalModel, model, route.Strategy, providers)
+// resolveTargets orders the original provider candidates using the route
+// strategy, followed by explicit fallback targets in configuration order.
+func (r *Router) resolveTargets(ctx context.Context, logicalModel, model, hint string, route Route, useRoute, allowImplicit bool) ([]providerTarget, error) {
+	targets, err := r.providerCandidates(ctx, model, hint, route, useRoute, allowImplicit)
+	if err != nil {
+		return nil, err
 	}
-	return providers, err
+	if hint == "" {
+		end := len(targets)
+		if index := slices.IndexFunc(targets, func(target providerTarget) bool { return target.fallback }); index >= 0 {
+			end = index
+		}
+		r.applyStrategy(logicalModel, route.Strategy, targets[:end])
+	}
+	for i := 1; i < len(targets); i++ {
+		targets[i].fallback = true
+	}
+	return targets, nil
 }
 
-func (r *Router) providerCandidates(ctx context.Context, model, hint string, route Route, useRoute, allowImplicit bool) ([]provider.Provider, error) {
-	var provs []provider.Provider
+func (r *Router) providerCandidates(ctx context.Context, model, hint string, route Route, useRoute, allowImplicit bool) ([]providerTarget, error) {
+	var targets []providerTarget
 
 	if hint != "" {
 		if !providerAllowed(ctx, hint) {
 			return nil, ErrProviderAccessDenied
 		}
 		if p, err := r.registry.Get(hint); err == nil {
-			provs = append(provs, p)
+			targets = append(targets, providerTarget{provider: p, model: model})
 		} else if hasProviderAccessPolicy(ctx) && !useRoute {
 			return nil, err
 		}
 	}
 
-	if useRoute && len(provs) == 0 && route.Provider != "" {
+	if useRoute && len(targets) == 0 && route.Provider != "" {
 		if p, err := r.registry.Get(route.Provider); err == nil {
-			provs = append(provs, p)
+			targets = append(targets, providerTarget{provider: p, model: model})
 		}
 	}
 	if useRoute && route.Strategy != StrategyDirect {
 		for _, fb := range route.Fallbacks {
 			if p, err := r.registry.Get(fb); err == nil {
-				provs = appendUniqueProvider(provs, p)
+				targets = appendUniqueTarget(targets, providerTarget{provider: p, model: model})
+			}
+		}
+		for _, fallback := range route.FallbackTargets {
+			if p, err := r.registry.Get(fallback.Provider); err == nil {
+				targets = appendUniqueTarget(targets, providerTarget{provider: p, model: fallback.Model, fallback: true})
 			}
 		}
 	}
 
-	if allowImplicit && len(provs) == 0 {
+	if allowImplicit && len(targets) == 0 {
 		if p, err := r.registry.ResolveModel(model); err == nil {
-			provs = append(provs, p)
+			targets = append(targets, providerTarget{provider: p, model: model})
 		} else if p, err := r.registry.Get(guessProvider(model)); err == nil {
-			provs = append(provs, p)
+			targets = append(targets, providerTarget{provider: p, model: model})
 		}
 	}
 
 	if hasProviderAccessPolicy(ctx) {
-		provs = slices.DeleteFunc(provs, func(p provider.Provider) bool {
-			return !providerAllowed(ctx, p.Name())
+		targets = slices.DeleteFunc(targets, func(target providerTarget) bool {
+			return !providerAllowed(ctx, target.provider.Name())
 		})
-		if len(provs) == 0 {
+		if len(targets) == 0 {
 			return nil, ErrProviderAccessDenied
 		}
 	}
-	if len(provs) == 0 {
+	if len(targets) == 0 {
 		return nil, fmt.Errorf("no provider found for model %q", model)
 	}
-	return provs, nil
+	return targets, nil
 }
 
 // HasEligibleProvider reports if a model could use a permitted backend.
@@ -1107,23 +1143,25 @@ func (r *Router) HasEligibleProvider(ctx context.Context, model string) bool {
 	return err == nil
 }
 
-func (r *Router) applyStrategy(logicalModel, model string, strategy Strategy, providers []provider.Provider) []provider.Provider {
-	if len(providers) <= 1 {
-		return providers
+func (r *Router) applyStrategy(logicalModel string, strategy Strategy, targets []providerTarget) {
+	if len(targets) <= 1 {
+		return
 	}
-	ordered := append([]provider.Provider(nil), providers...)
 	switch strategy {
 	case StrategyRoundRobin:
 		r.mu.Lock()
 		index := r.rrCounters[logicalModel]
 		r.rrCounters[logicalModel] = index + 1
 		r.mu.Unlock()
-		offset := index % len(ordered)
-		return append(ordered[offset:], ordered[:offset]...)
+		offset := index % len(targets)
+		if offset != 0 {
+			ordered := append(slices.Clone(targets[offset:]), targets[:offset]...)
+			copy(targets, ordered)
+		}
 	case StrategyLeastLatency:
-		sort.SliceStable(ordered, func(i, j int) bool {
-			left := r.latency.average(ordered[i].Name())
-			right := r.latency.average(ordered[j].Name())
+		sort.SliceStable(targets, func(i, j int) bool {
+			left := r.latency.average(targets[i].provider.Name())
+			right := r.latency.average(targets[j].provider.Name())
 			if left == 0 && right == 0 {
 				return i < j
 			}
@@ -1136,19 +1174,19 @@ func (r *Router) applyStrategy(logicalModel, model string, strategy Strategy, pr
 			return left < right
 		})
 	case StrategyCostOptimal:
-		sort.SliceStable(ordered, func(i, j int) bool {
-			left := provider.InputPricePerMillion(priceProviderName(ordered[i].Name(), model), model)
-			right := provider.InputPricePerMillion(priceProviderName(ordered[j].Name(), model), model)
-			if left == 0 {
-				left = 1_000_000
+		sort.SliceStable(targets, func(i, j int) bool {
+			left, right := targets[i], targets[j]
+			leftPrice := provider.InputPricePerMillion(priceProviderName(left.provider.Name(), left.model), left.model)
+			rightPrice := provider.InputPricePerMillion(priceProviderName(right.provider.Name(), right.model), right.model)
+			if leftPrice == 0 {
+				leftPrice = 1_000_000
 			}
-			if right == 0 {
-				right = 1_000_000
+			if rightPrice == 0 {
+				rightPrice = 1_000_000
 			}
-			return left < right
+			return leftPrice < rightPrice
 		})
 	}
-	return ordered
 }
 
 func priceProviderName(providerName, model string) string {
@@ -1165,13 +1203,13 @@ func (r *Router) routeFor(model string) (Route, bool) {
 	return route, ok
 }
 
-func appendUniqueProvider(providers []provider.Provider, candidate provider.Provider) []provider.Provider {
-	for _, existing := range providers {
-		if existing.Name() == candidate.Name() {
-			return providers
+func appendUniqueTarget(targets []providerTarget, candidate providerTarget) []providerTarget {
+	for _, existing := range targets {
+		if existing.provider.Name() == candidate.provider.Name() && existing.model == candidate.model {
+			return targets
 		}
 	}
-	return append(providers, candidate)
+	return append(targets, candidate)
 }
 
 func withRouteTimeout(ctx context.Context, timeout string) (context.Context, context.CancelFunc) {

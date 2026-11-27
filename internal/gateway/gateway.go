@@ -328,7 +328,7 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	)
 
 	stageStart := time.Now()
-	reservation, verdict := h.reserveBudget(ctx, apiKeyID, h.estimateChatBudget(req, providerHint))
+	reservation, verdict := h.reserveBudget(ctx, apiKeyID, h.estimateChatBudget(ctx, activeRouter, req, providerHint))
 	if verdict.rejected() {
 		reason := verdict.Reason
 		recordTraceSpan(ctx, "budget", "", "denied", stageStart, map[string]any{"reason": reason})

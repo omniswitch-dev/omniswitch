@@ -24,7 +24,7 @@ across multiple gateway replicas.
 - **OpenAI-compatible gateway:** `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/rerank`, `/v1/moderations`, and `/v1/models`.
 - **Agent tool workflows:** Stateless custom-tool round trips in Responses and Anthropic Messages formats, parallel tool IDs, streamed tool calls, image inputs, and Responses structured output. See the [agent quickstart](docs/AGENT_WORKFLOWS.md) for the supported subset.
 - **Provider routing:** Native OpenAI, Anthropic, Google, Groq, Azure, Bedrock, and Cohere adapters; one-env-var presets for Mistral, xAI, DeepSeek, Together, Fireworks, Perplexity, Cerebras, and OpenRouter; any OpenAI-compatible custom endpoint.
-- **Reliability controls:** Fallback chains, weighted variants, CEL route conditions, retries, retryable status codes, timeouts, circuit breakers, and shadow routing.
+- **Reliability controls:** [Ordered provider and model fallbacks](docs/CONFIGURATION.md#fail-over-to-a-different-model), weighted variants, CEL route conditions, retries, timeouts, circuit breakers, and shadow routing.
 - **Config hot-reload:** Routes, guardrails, cache posture, and circuit breaker settings reload from the config file without restarting; invalid files keep the previous configuration.
 - **Rust-accelerated guardrails:** Custom rule scanning runs in a single pass inside an embedded WebAssembly module compiled from Rust, with an identical pure-Go fallback ([benchmarks](BENCHMARKS.md)).
 - **Tenant-safe cache and quotas:** Exact and semantic cache with API key, workspace, organization, or global scope; per-key budgets; local or Redis-backed request limits.

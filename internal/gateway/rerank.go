@@ -41,7 +41,13 @@ func (h *Handler) Rerank(w http.ResponseWriter, r *http.Request) {
 		writeProviderError(w, "", router.ErrProviderAccessDenied)
 		return
 	}
-	reservation, verdict := h.reserveBudget(r.Context(), keyID, h.estimateInputBudget(request.Model, providerHint, request.Query, request.Documents))
+	activeRouter, _, err := h.requestRouter(r.Context(), r)
+	if err != nil {
+		w.Header().Set("x-omniswitch-trace-id", traceID)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reservation, verdict := h.reserveBudget(r.Context(), keyID, h.estimateInputBudget(r.Context(), activeRouter, request.Model, providerHint, request.Query, request.Documents))
 	if verdict.rejected() {
 		w.Header().Set("x-omniswitch-trace-id", traceID)
 		writeBudgetVerdict(w, verdict)
@@ -64,12 +70,6 @@ func (h *Handler) Rerank(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	activeRouter, _, err := h.requestRouter(r.Context(), r)
-	if err != nil {
-		w.Header().Set("x-omniswitch-trace-id", traceID)
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	response, meta, err := activeRouter.Rerank(r.Context(), request, providerHint)
 	if err != nil {
 		h.logRequest(r.Context(), logContext{ID: requestID, TraceID: traceID, SessionID: sessionID, Request: logRequest, Meta: &meta, APIKeyID: keyID, Status: providerErrorLogStatus(err), ErrorMessage: err.Error()})

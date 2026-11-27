@@ -618,6 +618,17 @@ func Validate(cfg Config) error {
 		default:
 			return fmt.Errorf("route %q strategy must be direct, fallback, round-robin, least-latency, or cost-optimal", model)
 		}
+		if route.Strategy == router.StrategyDirect && len(route.FallbackTargets) > 0 {
+			return fmt.Errorf("route %q fallback_targets cannot be used with the direct strategy", model)
+		}
+		for i, target := range route.FallbackTargets {
+			if target.Provider == "" || target.Provider != strings.TrimSpace(target.Provider) {
+				return fmt.Errorf("route %q fallback_targets[%d].provider must be non-empty without surrounding whitespace", model, i)
+			}
+			if target.Model == "" || target.Model != strings.TrimSpace(target.Model) {
+				return fmt.Errorf("route %q fallback_targets[%d].model must be non-empty without surrounding whitespace", model, i)
+			}
+		}
 		for i, variant := range route.Variants {
 			if strings.TrimSpace(variant.Provider) == "" {
 				return fmt.Errorf("route %q variant %d provider is required", model, i)
