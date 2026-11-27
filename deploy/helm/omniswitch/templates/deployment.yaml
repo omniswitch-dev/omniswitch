@@ -14,6 +14,14 @@ metadata:
     app.kubernetes.io/component: gateway
 spec:
   replicas: {{ .Values.replicaCount }}
+  strategy:
+    {{- if and (not $postgres) .Values.persistence.enabled }}
+    type: Recreate
+    # Clear server defaults when upgrading an existing RollingUpdate Deployment.
+    rollingUpdate: null
+    {{- else }}
+    type: RollingUpdate
+    {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "omniswitch.name" . }}
