@@ -49,14 +49,21 @@ func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 
 func responsesFromChat(chat provider.ChatResponse) map[string]any {
 	output := []any{}
+	status := "completed"
+	var incompleteReason string
 	if len(chat.Choices) > 0 {
-		message := chat.Choices[0].Message
+		choice := chat.Choices[0]
+		incompleteReason = responsesIncompleteReason(choice.FinishReason)
+		if incompleteReason != "" {
+			status = "incomplete"
+		}
+		message := choice.Message
 		if message.Content != "" || len(message.ToolCalls) == 0 {
 			output = append(output, map[string]any{
 				"id":      "msg_" + chat.ID,
 				"type":    "message",
 				"role":    "assistant",
-				"status":  "completed",
+				"status":  status,
 				"content": []any{map[string]any{"type": "output_text", "text": message.Content, "annotations": []any{}}},
 			})
 		}
@@ -64,18 +71,18 @@ func responsesFromChat(chat provider.ChatResponse) map[string]any {
 			output = append(output, map[string]any{
 				"id":        "fc_" + call.ID,
 				"type":      "function_call",
-				"status":    "completed",
+				"status":    status,
 				"call_id":   call.ID,
 				"name":      call.Function.Name,
 				"arguments": call.Function.Arguments,
 			})
 		}
 	}
-	return map[string]any{
+	response := map[string]any{
 		"id":         strings.Replace(chat.ID, "chat_", "resp_", 1),
 		"object":     "response",
 		"created_at": chat.Created,
-		"status":     "completed",
+		"status":     status,
 		"model":      chat.Model,
 		"output":     output,
 		"usage": map[string]int{
@@ -83,6 +90,21 @@ func responsesFromChat(chat provider.ChatResponse) map[string]any {
 			"output_tokens": chat.Usage.CompletionTokens,
 			"total_tokens":  chat.Usage.TotalTokens,
 		},
+	}
+	if incompleteReason != "" {
+		response["incomplete_details"] = map[string]string{"reason": incompleteReason}
+	}
+	return response
+}
+
+func responsesIncompleteReason(finishReason string) string {
+	switch finishReason {
+	case "length":
+		return "max_output_tokens"
+	case "content_filter":
+		return "content_filter"
+	default:
+		return ""
 	}
 }
 
@@ -615,11 +637,12 @@ func (s *streamToolCalls) add(delta provider.ToolCall, position int) (*streamToo
 }
 
 type responsesStreamTranslator struct {
-	id        string
-	model     string
-	usage     *provider.Usage
-	started   bool
-	completed bool
+	id               string
+	model            string
+	usage            *provider.Usage
+	started          bool
+	completed        bool
+	incompleteReason string
 	// text is the streamed assistant text; messageIndex is the output_index
 	// of the message item (-1 until the first text delta).
 	text         strings.Builder
@@ -649,7 +672,7 @@ func (t *responsesStreamTranslator) translate(payload string) []sseEvent {
 		return nil
 	}
 	if payload == "[DONE]" {
-		return t.completedEvents()
+		return t.finalEvents()
 	}
 	if message, ok := streamErrorMessage(payload); ok {
 		t.completed = true
@@ -683,6 +706,9 @@ func (t *responsesStreamTranslator) translate(payload string) []sseEvent {
 		}})
 	}
 	for _, choice := range chunk.Choices {
+		if reason := responsesIncompleteReason(choice.FinishReason); reason != "" {
+			t.incompleteReason = reason
+		}
 		if choice.Delta.Content != "" {
 			if t.messageIndex < 0 {
 				t.messageIndex = t.outputs
@@ -762,13 +788,20 @@ func (t *responsesStreamTranslator) functionCallItem(call *streamToolCall, statu
 	}
 }
 
-func (t *responsesStreamTranslator) completedEvents() []sseEvent {
+func (t *responsesStreamTranslator) finalEvents() []sseEvent {
 	t.completed = true
 	usage := map[string]int{"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
 	if t.usage != nil {
 		usage = map[string]int{"input_tokens": t.usage.PromptTokens, "output_tokens": t.usage.CompletionTokens, "total_tokens": t.usage.TotalTokens}
 	}
-	response := map[string]any{"id": firstNonEmpty(t.id, "resp_stream"), "object": "response", "status": "completed", "model": t.model, "usage": usage}
+	status := "completed"
+	if t.incompleteReason != "" {
+		status = "incomplete"
+	}
+	response := map[string]any{"id": firstNonEmpty(t.id, "resp_stream"), "object": "response", "status": status, "model": t.model, "usage": usage}
+	if t.incompleteReason != "" {
+		response["incomplete_details"] = map[string]string{"reason": t.incompleteReason}
+	}
 	var events []sseEvent
 	// The output list mirrors the non-stream response: the message
 	// item (when text was streamed) followed by the function calls,
@@ -777,7 +810,7 @@ func (t *responsesStreamTranslator) completedEvents() []sseEvent {
 	if t.messageIndex >= 0 {
 		part := map[string]any{"type": "output_text", "text": t.text.String(), "annotations": []any{}}
 		item := map[string]any{
-			"id": t.messageItemID(), "type": "message", "role": "assistant", "status": "completed",
+			"id": t.messageItemID(), "type": "message", "role": "assistant", "status": status,
 			"content": []any{part},
 		}
 		output[t.messageIndex] = item
@@ -789,28 +822,29 @@ func (t *responsesStreamTranslator) completedEvents() []sseEvent {
 	}
 	for _, call := range t.toolCalls.calls {
 		arguments := call.arguments.String()
-		item := t.functionCallItem(call, "completed", arguments)
+		item := t.functionCallItem(call, status, arguments)
 		output[call.position] = item
-		events = append(events,
-			sseEvent{Event: "response.function_call_arguments.done", Data: map[string]any{
+		if t.incompleteReason == "" {
+			events = append(events, sseEvent{Event: "response.function_call_arguments.done", Data: map[string]any{
 				"type":         "response.function_call_arguments.done",
 				"response_id":  firstNonEmpty(t.id, "resp_stream"),
 				"item_id":      t.functionCallItemID(call),
 				"output_index": call.position,
 				"arguments":    arguments,
-			}},
-			sseEvent{Event: "response.output_item.done", Data: map[string]any{
-				"type":         "response.output_item.done",
-				"response_id":  firstNonEmpty(t.id, "resp_stream"),
-				"output_index": call.position,
-				"item":         item,
-			}},
-		)
+			}})
+		}
+		events = append(events, sseEvent{Event: "response.output_item.done", Data: map[string]any{
+			"type":         "response.output_item.done",
+			"response_id":  firstNonEmpty(t.id, "resp_stream"),
+			"output_index": call.position,
+			"item":         item,
+		}})
 	}
 	response["output"] = output
+	eventName := "response." + status
 	return append(events,
-		sseEvent{Event: "response.completed", Data: map[string]any{
-			"type":       "response.completed",
+		sseEvent{Event: eventName, Data: map[string]any{
+			"type":       eventName,
 			"response":   response,
 			"usage":      usage,
 			"created_at": timeNowUnix(),

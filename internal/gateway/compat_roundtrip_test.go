@@ -97,6 +97,101 @@ func TestCompatibilityToolRoundTrip(t *testing.T) {
 	}
 }
 
+func TestResponsesIncompleteOutput(t *testing.T) {
+	for _, tc := range []struct{ finish, reason string }{
+		{"length", "max_output_tokens"},
+		{"content_filter", "content_filter"},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%v", tc.finish, stream), func(t *testing.T) {
+				const partialText = "Current conditions:"
+				const partialArguments = `{"city":`
+				usage := provider.Usage{PromptTokens: 3, CompletionTokens: 7, TotalTokens: 10}
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if stream {
+						w.Header().Set("Content-Type", "text/event-stream")
+						for _, chunk := range []provider.ChatResponseChunk{
+							textDelta(partialText), toolDelta(0, "call_weather", "weather", partialArguments),
+							finishDelta(tc.finish), {Usage: &usage},
+						} {
+							raw, _ := json.Marshal(chunk)
+							fmt.Fprintf(w, "data: %s\n\n", raw)
+						}
+						fmt.Fprint(w, "data: [DONE]\n\n")
+						return
+					}
+					_ = json.NewEncoder(w).Encode(provider.ChatResponse{
+						ID: "chat_1", Model: "test-model", Usage: usage,
+						Choices: []provider.Choice{{
+							FinishReason: tc.finish,
+							Message: provider.Message{Role: "assistant", Content: partialText, ToolCalls: []provider.ToolCall{{
+								ID: "call_weather", Type: "function", Function: provider.FunctionCall{Name: "weather", Arguments: partialArguments},
+							}}},
+						}},
+					})
+				}))
+				defer upstream.Close()
+				registry := provider.NewRegistry()
+				registry.Register(provider.NewCustom("test", upstream.URL, "test-key", provider.WithCustomModels([]string{"test-model"})))
+				h := New(registry, router.New(registry), newGatewayTestStore(t), nil)
+				rec := doRequest(h.Responses, "/v1/responses", fmt.Sprintf(`{"model":"test-model","input":"weather?","stream":%v}`, stream), nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+				}
+
+				body := rec.Body.String()
+				if stream {
+					if strings.Contains(body, "event: response.completed") || strings.Contains(body, "event: response.function_call_arguments.done") {
+						t.Fatalf("stream finalized incomplete output: %s", body)
+					}
+					_, terminal, ok := strings.Cut(body, "event: response.incomplete\ndata: ")
+					eventJSON, marker, _ := strings.Cut(terminal, "\n\n")
+					if !ok || marker != "data: [DONE]\n\n" {
+						t.Fatalf("expected terminal response.incomplete event: %s", body)
+					}
+					var event struct {
+						Type     string          `json:"type"`
+						Response json.RawMessage `json:"response"`
+					}
+					if err := json.Unmarshal([]byte(eventJSON), &event); err != nil || event.Type != "response.incomplete" {
+						t.Fatalf("incomplete event = %s / %v", eventJSON, err)
+					}
+					body = string(event.Response)
+				}
+				var response struct {
+					Status            string `json:"status"`
+					IncompleteDetails struct {
+						Reason string `json:"reason"`
+					} `json:"incomplete_details"`
+					Output []struct {
+						Type      string `json:"type"`
+						Status    string `json:"status"`
+						Arguments string `json:"arguments"`
+						Content   []struct {
+							Text string `json:"text"`
+						} `json:"content"`
+					} `json:"output"`
+					Usage map[string]int `json:"usage"`
+				}
+				if err := json.Unmarshal([]byte(body), &response); err != nil {
+					t.Fatal(err)
+				}
+				if response.Status != "incomplete" || response.IncompleteDetails.Reason != tc.reason {
+					t.Fatalf("incorrect incomplete response: %s", body)
+				}
+				if len(response.Output) != 2 || response.Output[0].Type != "message" || response.Output[0].Status != "incomplete" ||
+					len(response.Output[0].Content) != 1 || response.Output[0].Content[0].Text != partialText ||
+					response.Output[1].Type != "function_call" || response.Output[1].Status != "incomplete" || response.Output[1].Arguments != partialArguments {
+					t.Fatalf("incorrect partial output: %s", body)
+				}
+				if response.Usage["input_tokens"] != 3 || response.Usage["output_tokens"] != 7 || response.Usage["total_tokens"] != 10 {
+					t.Fatalf("usage not preserved: %s", body)
+				}
+			})
+		}
+	}
+}
+
 func TestResponsesControlsAndParallelHistory(t *testing.T) {
 	var request responsesRequest
 	raw := `{"model":"m","store":false,"parallel_tool_calls":false,"text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object"},"strict":true}},"input":[{"role":"user","content":"weather?"},{"type":"function_call","call_id":"a","name":"weather","arguments":"{}"},{"type":"function_call","call_id":"b","name":"time","arguments":"{}"},{"type":"function_call_output","call_id":"b","output":"noon"},{"type":"function_call_output","call_id":"a","output":"sunny"}]}`
