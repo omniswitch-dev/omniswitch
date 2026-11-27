@@ -115,6 +115,41 @@ func TestRateLimiterUsesHeaderOverride(t *testing.T) {
 	}
 }
 
+func TestRateLimiterRetryAfterReflectsLowerQuota(t *testing.T) {
+	backend := newLocalRateLimitBackend()
+	start := time.Now()
+	now := start
+	backend.now = func() time.Time { return now }
+	handler := NewRateLimiterWithBackend(3, 2*time.Second, backend, false).Wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	for _, step := range []struct {
+		elapsed    time.Duration
+		quota      string
+		status     int
+		retryAfter string
+	}{
+		{0, "", http.StatusNoContent, ""},
+		{500 * time.Millisecond, "", http.StatusNoContent, ""},
+		{1500 * time.Millisecond, "", http.StatusNoContent, ""},
+		{1600 * time.Millisecond, "1", http.StatusTooManyRequests, "2"},
+		{2500 * time.Millisecond, "1", http.StatusTooManyRequests, "1"},
+		{3500 * time.Millisecond, "1", http.StatusNoContent, ""},
+		{3500 * time.Millisecond, "1", http.StatusTooManyRequests, "2"},
+	} {
+		now = start.Add(step.elapsed)
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.Header.Set("x-omniswitch-key-id", "key_1")
+		req.Header.Set("x-omniswitch-rate-limit", step.quota)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if retryAfter := rec.Header().Get("Retry-After"); rec.Code != step.status || retryAfter != step.retryAfter {
+			t.Fatalf("at %s: status/Retry-After = %d/%q, want %d/%q", step.elapsed, rec.Code, retryAfter, step.status, step.retryAfter)
+		}
+	}
+}
+
 func TestRateLimiterUsesHostWithoutEphemeralPort(t *testing.T) {
 	limiter := NewRateLimiter(1, time.Minute)
 	handler := limiter.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -235,7 +235,7 @@ func streamOpenAIEvents(ctx context.Context, body io.ReadCloser, providerName st
 }
 
 // StreamFromResponse replays a complete response as a stream: a role chunk,
-// word-sized content deltas, one tool-call delta, a finish chunk and a
+// content deltas, one tool-call delta, a finish chunk and a
 // final usage-only chunk.
 func StreamFromResponse(ctx context.Context, resp ChatResponse) <-chan ChatResponseChunk {
 	chunks := make(chan ChatResponseChunk)
@@ -268,18 +268,21 @@ func StreamFromResponse(ctx context.Context, resp ChatResponse) <-chan ChatRespo
 			return
 		}
 		content := message.Text()
-		words := strings.Fields(content)
-		if len(words) == 0 && content != "" {
-			words = []string{content}
-		}
-		for i, word := range words {
-			token := word
-			if i < len(words)-1 {
-				token += " "
+		// Keep replay events small without changing whitespace or splitting
+		// UTF-8 characters at the event boundary.
+		const contentChunkBytes = 8 << 10
+		start := 0
+		for end := range content {
+			if end-start < contentChunkBytes {
+				continue
 			}
-			if !emit.send(chunk(Message{Content: token}, "")) {
+			if !emit.send(chunk(Message{Content: content[start:end]}, "")) {
 				return
 			}
+			start = end
+		}
+		if start < len(content) && !emit.send(chunk(Message{Content: content[start:]}, "")) {
+			return
 		}
 		if len(message.ToolCalls) > 0 {
 			deltas := make([]ToolCall, len(message.ToolCalls))

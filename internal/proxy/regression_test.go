@@ -300,6 +300,7 @@ func TestServerSpanContinuesIncomingTrace(t *testing.T) {
 func TestFederatedListParsesSSEAndFollowsCursor(t *testing.T) {
 	var sessions []string
 	var mu sync.Mutex
+	release := make(chan struct{})
 	paged := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			ID     json.RawMessage `json:"id"`
@@ -313,16 +314,25 @@ func TestFederatedListParsesSSEAndFollowsCursor(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		if request.Params.Cursor == "" {
-			_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"t1\"}],\"nextCursor\":\"p2\"}}\n\n", request.ID)
+			// A server request can use the same ID as a client request.
+			_, _ = fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"method\":\"ping\"}\n\n", request.ID)
+			_, _ = fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s}\n\n", request.ID)
+			_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"t1\"}],\"nextCursor\":\"p2\"}}\n\n", request.ID)
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
 			return
 		}
 		_, _ = fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"t2\"}]}}\n\n", request.ID)
 	}))
-	defer paged.Close()
+	t.Cleanup(paged.Close)
+	t.Cleanup(func() { close(release) })
 	plain := &recordingUpstream{}
 	h, err := NewMultiHandler(defaultEngine(t), nil, []TargetConfig{
 		{Name: "main", Upstream: plain.server(t).URL},
-		{Name: "a", Upstream: paged.URL},
+		{Name: "a", Upstream: paged.URL, Timeout: 2 * time.Second},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -332,6 +342,8 @@ func TestFederatedListParsesSSEAndFollowsCursor(t *testing.T) {
 	if !strings.Contains(body, `"a__t1"`) || !strings.Contains(body, `"a__t2"`) {
 		t.Fatalf("federated list = %s, want a__t1 and a__t2", body)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	for _, session := range sessions {
 		if session != "" {
 			t.Fatalf("client session id leaked to non-default target: %q", session)

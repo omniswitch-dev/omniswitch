@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -410,7 +411,11 @@ func (rl *RateLimiter) Wrap(next http.Handler) http.Handler {
 		}
 		if !allowed {
 			if retryAfter > 0 {
-				w.Header().Set("Retry-After", strconv.Itoa(max(1, int(retryAfter.Seconds()))))
+				seconds := int64(retryAfter / time.Second)
+				if retryAfter%time.Second != 0 {
+					seconds++
+				}
+				w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 			}
 			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
 			return
@@ -447,12 +452,10 @@ func (backend *localRateLimitBackend) Allow(_ context.Context, key string, limit
 	backend.sweepLocked(now, cutoff, interval)
 
 	timestamps := backend.windows[key]
-	var valid []time.Time
-	for _, ts := range timestamps {
-		if ts.After(cutoff) {
-			valid = append(valid, ts)
-		}
-	}
+	firstValid := sort.Search(len(timestamps), func(i int) bool {
+		return timestamps[i].After(cutoff)
+	})
+	valid := timestamps[firstValid:]
 
 	if len(valid) >= limit {
 		if len(valid) == 0 {
@@ -462,7 +465,12 @@ func (backend *localRateLimitBackend) Allow(_ context.Context, key string, limit
 		}
 		retryAfter := interval
 		if len(valid) > 0 {
-			retryAfter = valid[0].Add(interval).Sub(now)
+			lastToExpire := 0
+			if limit > 0 {
+				// More than one request may have to expire after a quota reduction.
+				lastToExpire = len(valid) - limit
+			}
+			retryAfter = valid[lastToExpire].Add(interval).Sub(now)
 		}
 		return false, retryAfter, nil
 	}

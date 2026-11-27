@@ -253,6 +253,7 @@ code{background:var(--surface-2);border:1px solid var(--border);border-radius:5p
             </div>
             <div class="form-actions">
               <button type="button" class="btn btn-primary" id="pg-send">Send</button>
+              <button type="button" class="btn" id="pg-stop" hidden>Stop</button>
               <label class="inline-field"><input id="pg-stream" type="checkbox" checked> Stream</label>
             </div>
           </div>
@@ -262,7 +263,7 @@ code{background:var(--surface-2);border:1px solid var(--border);border-radius:5p
               <div class="output" id="pg-response" role="log" aria-live="polite">No output yet.</div>
             </div>
             <div class="meta-row" id="pg-meta"></div>
-            <div class="status-line" id="pg-status"></div>
+            <div class="status-line" id="pg-status" role="status"></div>
           </div>
         </div>
       </div>
@@ -488,6 +489,7 @@ const fallbackModels = ["gpt-4o-mini", "gpt-4o", "claude-3-5-sonnet-latest", "ge
 let configCache = [];
 let lastLogsSection = "logs";
 let playgroundSessionID = loadSessionID();
+let playgroundRequest = null;
 
 function $(id){return document.getElementById(id);}
 function escapeHTML(value){
@@ -718,6 +720,7 @@ async function loadModels(){
 }
 
 async function runPlayground(){
+  if(playgroundRequest) return;
   const model = $("pg-model").value || "gpt-4o-mini";
   const system = $("pg-system").value.trim();
   const user = $("pg-user").value.trim();
@@ -744,15 +747,23 @@ async function runPlayground(){
     ...authHeader()
   };
   if(configRef) headers["x-omniswitch-config"] = configRef;
-  $("pg-response").textContent = "";
+  playgroundRequest = new AbortController();
+  const {signal} = playgroundRequest;
+  const output = $("pg-response");
+  const send = $("pg-send");
+  const stop = $("pg-stop");
+  const clear = $("pg-clear");
+  output.textContent = "";
   $("pg-meta").innerHTML = metaChips([{label:"Trace", value:traceID}, {label:"Status", value:"sending"}]);
   setStatus("pg-status", "", "");
-  $("pg-send").disabled = true;
+  send.disabled = true;
+  clear.disabled = true;
+  stop.hidden = false;
   const started = performance.now();
   let responseTraceID = traceID;
   let usage = null;
   try{
-    const resp = await fetch("/v1/chat/completions", {method:"POST", headers, body:JSON.stringify(body)});
+    const resp = await fetch("/v1/chat/completions", {method:"POST", headers, body:JSON.stringify(body), signal});
     responseTraceID = resp.headers.get("x-omniswitch-trace-id") || traceID;
     if(!resp.ok){
       const text = await resp.text();
@@ -761,22 +772,32 @@ async function runPlayground(){
       throw new Error(errorMessage(payload) || payload.raw || resp.statusText);
     }
     if(stream){
-      await readStream(resp, $("pg-response"), chunk => {
+      await readStream(resp, output, chunk => {
         if(chunk.usage) usage = chunk.usage;
       });
     }else{
       const payload = await resp.json();
       usage = payload.usage || null;
-      $("pg-response").textContent = renderAssistantPayload(payload);
+      output.textContent = renderAssistantPayload(payload);
     }
-    await renderPlaygroundMeta(responseTraceID, model, performance.now() - started, usage);
+    await renderPlaygroundMeta(responseTraceID, model, performance.now() - started, usage, signal);
     setStatus("pg-status", "Completed.", "ok");
   }catch(err){
-    $("pg-response").textContent = "Error: " + err.message;
     $("pg-meta").innerHTML = metaChips([{label:"Trace", value:responseTraceID}, {label:"Latency", value:formatMs(performance.now() - started)}]);
-    setStatus("pg-status", "Request failed.", "err");
+    if(signal.aborted){
+      if(!output.textContent) output.textContent = "No output received.";
+      setStatus("pg-status", "Stopped.", "");
+    }else{
+      output.textContent = "Error: " + err.message;
+      setStatus("pg-status", "Request failed.", "err");
+    }
   }finally{
-    $("pg-send").disabled = false;
+    playgroundRequest = null;
+    const stopHadFocus = document.activeElement === stop;
+    stop.hidden = true;
+    send.disabled = false;
+    clear.disabled = false;
+    if(stopHadFocus) send.focus();
   }
 }
 
@@ -819,17 +840,20 @@ function renderAssistantPayload(payload){
   return parts.join("\n\n") || JSON.stringify(payload, null, 2);
 }
 
-async function renderPlaygroundMeta(traceID, model, elapsedMs, usage){
+async function renderPlaygroundMeta(traceID, model, elapsedMs, usage, signal){
   let trace = null;
   for(let attempt = 0; attempt < 4; attempt++){
+    signal.throwIfAborted();
     try{
-      const {data} = await requestJSON(`/api/traces/${encodeURIComponent(traceID)}`, {headers: authHeader()});
+      const {data} = await requestJSON(`/api/traces/${encodeURIComponent(traceID)}`, {headers: authHeader(), signal});
       trace = data;
       break;
     }catch{
+      signal.throwIfAborted();
       await delay(150);
     }
   }
+  signal.throwIfAborted();
   const log = trace?.logs?.[trace.logs.length - 1] || {};
   const inputTokens = log.input_tokens ?? usage?.prompt_tokens ?? 0;
   const outputTokens = log.output_tokens ?? usage?.completion_tokens ?? 0;
@@ -1201,6 +1225,7 @@ $("log-status").addEventListener("change", loadLogs);
 $("trace-open").addEventListener("click", () => viewTrace($("trace-lookup").value.trim()));
 $("trace-back").addEventListener("click", () => showSection(lastLogsSection || "logs"));
 $("pg-send").addEventListener("click", runPlayground);
+$("pg-stop").addEventListener("click", () => playgroundRequest?.abort());
 $("pg-clear").addEventListener("click", () => {$("pg-response").textContent = "No output yet.";$("pg-meta").innerHTML = "";setStatus("pg-status", "", "");});
 $("pg-temp").addEventListener("input", event => {$("pg-temp-val").textContent = Number(event.target.value).toFixed(1);});
 $("pg-top-p").addEventListener("input", event => {$("pg-top-p-val").textContent = Number(event.target.value).toFixed(2);});

@@ -25,8 +25,8 @@ import (
 const (
 	// maxRequestBytes caps one incoming MCP message.
 	maxRequestBytes = 1 << 20
-	// maxBufferedResponseBytes caps an upstream response the gateway has to
-	// read fully (tools/list federation).
+	// maxBufferedResponseBytes caps how much of an upstream tools/list
+	// response the gateway reads to find the result.
 	maxBufferedResponseBytes = 16 << 20
 	// maxListPages caps tools/list pagination per target.
 	maxListPages = 20
@@ -579,14 +579,7 @@ func (h *Handler) listTargetTools(r *http.Request, tgt *target, rpcReq mcp.Reque
 			"method":  json.RawMessage(`"tools/list"`),
 			"params":  encodedParams,
 		})
-		status, headers, payload, err := h.callTarget(r.Context(), tgt, body, r.Header, isDefault)
-		if err != nil {
-			return tools, err
-		}
-		if status < 200 || status >= 300 {
-			return tools, fmt.Errorf("upstream returned HTTP %d", status)
-		}
-		message, err := decodeRPCResponse(payload, headers.Get("Content-Type"), id)
+		message, err := h.callTarget(r.Context(), tgt, body, id, r.Header, isDefault)
 		if err != nil {
 			return tools, err
 		}
@@ -615,13 +608,10 @@ func (h *Handler) listTargetTools(r *http.Request, tgt *target, rpcReq mcp.Reque
 	return tools, fmt.Errorf("stopped after %d tools/list pages", maxListPages)
 }
 
-// decodeRPCResponse returns the JSON-RPC response in payload. Streamable
-// HTTP servers may answer with text/event-stream, in which case the data
-// frame whose id matches is returned.
-func decodeRPCResponse(payload []byte, contentType string, id json.RawMessage) ([]byte, error) {
-	if !strings.Contains(strings.ToLower(contentType), "text/event-stream") {
-		return payload, nil
-	}
+// readSSEReply returns as soon as the matching JSON-RPC response arrives,
+// even if the upstream keeps the event stream open.
+func readSSEReply(body io.Reader, id json.RawMessage) ([]byte, error) {
+	limited := &io.LimitedReader{R: body, N: maxBufferedResponseBytes}
 	wantID := compactJSON(id)
 	var data bytes.Buffer
 	check := func() []byte {
@@ -630,9 +620,15 @@ func decodeRPCResponse(payload []byte, contentType string, id json.RawMessage) (
 			return nil
 		}
 		var message struct {
-			ID json.RawMessage `json:"id"`
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal(data.Bytes(), &message) != nil || message.ID == nil {
+		if json.Unmarshal(data.Bytes(), &message) != nil || message.ID == nil || message.Method != "" {
+			return nil
+		}
+		if message.Result == nil && (message.Error == nil || bytes.Equal(message.Error, []byte("null"))) {
 			return nil
 		}
 		if wantID != "" && compactJSON(message.ID) != wantID {
@@ -640,7 +636,7 @@ func decodeRPCResponse(payload []byte, contentType string, id json.RawMessage) (
 		}
 		return append([]byte(nil), data.Bytes()...)
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(payload))
+	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 64*1024), maxBufferedResponseBytes)
 	for scanner.Scan() {
 		line := strings.TrimSuffix(scanner.Text(), "\r")
@@ -659,6 +655,9 @@ func decodeRPCResponse(payload []byte, contentType string, id json.RawMessage) (
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read event stream: %w", err)
+	}
+	if limited.N == 0 {
+		return nil, fmt.Errorf("upstream response exceeds %d bytes", maxBufferedResponseBytes)
 	}
 	if message := check(); message != nil {
 		return message, nil
@@ -752,30 +751,32 @@ func withHeaderDeadline(parent context.Context, timeout time.Duration) (ctx cont
 	}
 }
 
-// callTarget performs one buffered request/response exchange with a target.
-func (h *Handler) callTarget(ctx context.Context, tgt *target, body []byte, incoming http.Header, forwardSession bool) (int, http.Header, []byte, error) {
+// callTarget reads one tools/list JSON-RPC response from a target.
+func (h *Handler) callTarget(ctx context.Context, tgt *target, body []byte, id json.RawMessage, incoming http.Header, forwardSession bool) ([]byte, error) {
 	if tgt.stdio != nil {
-		payload, err := tgt.stdio.Call(ctx, body, "")
-		if err != nil {
-			return 0, nil, nil, err
-		}
-		return http.StatusOK, http.Header{"Content-Type": {"application/json"}}, payload, nil
+		return tgt.stdio.Call(ctx, body, "")
 	}
 	ctx, cancel := context.WithTimeout(ctx, tgt.callTimeout())
 	defer cancel()
 	response, err := h.targetRequest(ctx, tgt, body, incoming, forwardSession)
 	if err != nil {
-		return 0, nil, nil, err
+		return nil, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("upstream returned HTTP %d", response.StatusCode)
+	}
+	if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+		return readSSEReply(response.Body, id)
+	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, maxBufferedResponseBytes+1))
 	if err != nil {
-		return 0, nil, nil, err
+		return nil, err
 	}
 	if len(payload) > maxBufferedResponseBytes {
-		return 0, nil, nil, fmt.Errorf("upstream response exceeds %d bytes", maxBufferedResponseBytes)
+		return nil, fmt.Errorf("upstream response exceeds %d bytes", maxBufferedResponseBytes)
 	}
-	return response.StatusCode, response.Header, payload, nil
+	return payload, nil
 }
 
 func (h *Handler) targetRequest(ctx context.Context, tgt *target, body []byte, incoming http.Header, forwardSession bool) (*http.Response, error) {

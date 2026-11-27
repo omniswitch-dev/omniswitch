@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestOpenAICompatibleStream(t *testing.T) {
@@ -186,11 +187,23 @@ func TestStreamProducersStopWhenContextCancelled(t *testing.T) {
 }
 
 func TestStreamFromResponseShape(t *testing.T) {
+	content := "  ```python\n\tprint('a  b')\n```\n\n" + strings.Repeat("界", 3000) + "  \n"
 	got := collectChunks(StreamFromResponse(context.Background(), ChatResponse{ID: "r", Model: "m",
-		Choices: []Choice{{Message: Message{Role: "assistant", Content: "a b"}, FinishReason: "length"}},
+		Choices: []Choice{{Message: Message{Role: "assistant", Content: content}, FinishReason: "length"}},
 		Usage:   Usage{PromptTokens: 1, CompletionTokens: 2, TotalTokens: 3}}))
 	if got[0].Choices[0].Delta.Role != "assistant" {
 		t.Fatalf("first chunk must carry the role: %+v", got[0])
+	}
+	var replayed strings.Builder
+	for _, chunk := range got[1 : len(got)-2] {
+		text := chunk.Choices[0].Delta.Content
+		if !utf8.ValidString(text) {
+			t.Fatal("content chunk splits a UTF-8 character")
+		}
+		replayed.WriteString(text)
+	}
+	if replayed.String() != content {
+		t.Fatal("replayed content differs from the original response")
 	}
 	finish := got[len(got)-2]
 	if finish.Choices[0].FinishReason != "length" || finish.Usage != nil {
