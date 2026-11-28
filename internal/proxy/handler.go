@@ -536,14 +536,30 @@ func (h *Handler) handleToolList(w http.ResponseWriter, r *http.Request, rpcReq 
 			continue
 		}
 		upstreamTools, err := h.listTargetTools(r, tgt, rpcReq, key == h.defaultName)
+		if r.Context().Err() != nil {
+			return
+		}
 		if err != nil {
 			log.Printf("mcp tools/list: target %q failed: %v", tgt.name, err)
 		}
 		for _, tool := range upstreamTools {
-			var name string
-			if json.Unmarshal(tool["name"], &name) == nil {
-				tool["name"], _ = json.Marshal(tgt.name + "__" + name)
+			if r.Context().Err() != nil {
+				return
 			}
+			var name string
+			if json.Unmarshal(tool["name"], &name) != nil || name == "" {
+				continue
+			}
+			item := h.listRequest(r, tgt, name)
+			decision, err := tgt.engine.Evaluate(r.Context(), item)
+			if err != nil || !decision.Allowed {
+				if r.Context().Err() != nil {
+					return
+				}
+				h.audit(r, rpcReq.Method, item, decision)
+				continue
+			}
+			tool["name"], _ = json.Marshal(tgt.name + "__" + name)
 			tools = append(tools, tool)
 		}
 	}

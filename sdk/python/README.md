@@ -46,7 +46,10 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
-The gateway URL may include `/v1`, but does not have to.
+`gateway_url` accepts a gateway root or a URL ending in `/v1`. Use `base_url`
+for an exact API base such as `https://gateway.example/tenant/api`. If both
+are set, `gateway_url` takes precedence. The SDK falls back to its environment
+settings when neither is set.
 
 ## Environment
 

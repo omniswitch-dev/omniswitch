@@ -136,6 +136,13 @@ func TestMessagesPreservesRefusalStopReason(t *testing.T) {
 }
 
 func TestResponsesReportsIncompleteGeneration(t *testing.T) {
+	type responseUsage struct {
+		InputTokens   int            `json:"input_tokens"`
+		OutputTokens  int            `json:"output_tokens"`
+		TotalTokens   int            `json:"total_tokens"`
+		InputDetails  map[string]int `json:"input_tokens_details"`
+		OutputDetails map[string]int `json:"output_tokens_details"`
+	}
 	for _, tc := range []struct {
 		finishReason string
 		wantReason   string
@@ -148,6 +155,12 @@ func TestResponsesReportsIncompleteGeneration(t *testing.T) {
 			const partialText = "Partial result."
 			const partialArgs = `{"city":`
 			usage := provider.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
+			wantCached, wantReasoning := 0, 0
+			if tc.withTool {
+				wantCached, wantReasoning = 2, 1
+				usage.PromptTokensDetails = &provider.PromptTokensDetails{CachedTokens: wantCached}
+				usage.CompletionTokensDetails = &provider.CompletionTokensDetails{ReasoningTokens: wantReasoning}
+			}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req provider.ChatRequest
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -193,6 +206,7 @@ func TestResponsesReportsIncompleteGeneration(t *testing.T) {
 						t.Fatalf("unexpected status %d: %s", rec.Code, rec.Body)
 					}
 					raw := rec.Body.Bytes()
+					var terminalUsage *responseUsage
 					if stream {
 						if strings.Contains(rec.Body.String(), "event: response.completed\n") ||
 							strings.Contains(rec.Body.String(), "event: response.function_call_arguments.done\n") {
@@ -209,11 +223,13 @@ func TestResponsesReportsIncompleteGeneration(t *testing.T) {
 						var envelope struct {
 							Type     string          `json:"type"`
 							Response json.RawMessage `json:"response"`
+							Usage    *responseUsage  `json:"usage"`
 						}
 						if err := json.Unmarshal([]byte(strings.TrimPrefix(terminal[1], "data: ")), &envelope); err != nil || envelope.Type != "response.incomplete" {
 							t.Fatalf("invalid incomplete event: %v / %v", envelope, err)
 						}
 						raw = envelope.Response
+						terminalUsage = envelope.Usage
 					}
 					var response struct {
 						Status     string `json:"status"`
@@ -228,13 +244,27 @@ func TestResponsesReportsIncompleteGeneration(t *testing.T) {
 								Text string `json:"text"`
 							} `json:"content"`
 						} `json:"output"`
-						Usage struct {
-							TotalTokens int `json:"total_tokens"`
-						} `json:"usage"`
+						Usage responseUsage `json:"usage"`
 					}
 					if err := json.Unmarshal(raw, &response); err != nil || response.Status != "incomplete" ||
 						response.Incomplete.Reason != tc.wantReason || response.Usage.TotalTokens != usage.TotalTokens {
 						t.Fatalf("unexpected incomplete response: %s / %v", raw, err)
+					}
+					checkUsage := func(got *responseUsage) {
+						t.Helper()
+						if got == nil {
+							t.Fatal("missing response usage")
+						}
+						cached, hasCached := got.InputDetails["cached_tokens"]
+						reasoning, hasReasoning := got.OutputDetails["reasoning_tokens"]
+						if got.InputTokens != usage.PromptTokens || got.OutputTokens != usage.CompletionTokens || got.TotalTokens != usage.TotalTokens ||
+							!hasCached || cached != wantCached || !hasReasoning || reasoning != wantReasoning {
+							t.Fatalf("usage = %+v, want original totals, %d cached and %d reasoning tokens", got, wantCached, wantReasoning)
+						}
+					}
+					checkUsage(&response.Usage)
+					if stream {
+						checkUsage(terminalUsage)
 					}
 					if len(response.Output) == 0 || response.Output[0].Type != "message" || response.Output[0].Status != "incomplete" ||
 						len(response.Output[0].Content) != 1 || response.Output[0].Content[0].Text != partialText {

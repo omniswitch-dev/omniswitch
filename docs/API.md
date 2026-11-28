@@ -118,6 +118,12 @@ Streaming emits `response.incomplete` and preserves partial output. Treat tool
 calls marked `incomplete` as partial, since their arguments may be unfinished.
 A mid-stream error sends `response.failed`.
 
+JSON responses and terminal streaming responses include cached input tokens in
+`usage.input_tokens_details.cached_tokens` and reasoning tokens in
+`usage.output_tokens_details.reasoning_tokens`. These counts come from the
+provider's usage report and default to zero when omitted. With native Anthropic
+streaming, `input_tokens` retains the provider's uncached input count.
+
 ### `POST /v1/messages`
 
 Accepts an Anthropic Messages compatibility subset through the same governed

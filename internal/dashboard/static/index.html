@@ -280,24 +280,16 @@ code{background:var(--surface-2);border:1px solid var(--border);border-radius:5p
     <div class="panel">
       <div class="panel-header">
         <h2>All Requests</h2>
-        <div class="toolbar">
-          <select id="log-provider" aria-label="Provider filter">
-            <option value="">All providers</option>
-            <option>openai</option>
-            <option>anthropic</option>
-            <option>google</option>
-            <option>groq</option>
-            <option>cohere</option>
-            <option>bedrock</option>
-            <option>azure</option>
-          </select>
+        <form class="toolbar" id="log-filters">
+          <input id="log-provider" aria-label="Provider filter" placeholder="All providers">
           <select id="log-status" aria-label="Status filter">
             <option value="">All status</option>
             <option value="success">Success</option>
             <option value="error">Error</option>
             <option value="denied">Denied</option>
           </select>
-        </div>
+          <button type="submit" class="btn">Apply</button>
+        </form>
       </div>
       <div class="panel-body">
         <div class="toolbar">
@@ -306,6 +298,11 @@ code{background:var(--surface-2);border:1px solid var(--border);border-radius:5p
         </div>
       </div>
       <div id="logs-table"></div>
+      <nav class="panel-body toolbar" aria-label="Request log pages">
+        <button type="button" class="btn btn-small" id="log-prev" disabled>Previous</button>
+        <button type="button" class="btn btn-small" id="log-next" disabled>Next</button>
+        <span class="muted" id="log-range" role="status" tabindex="-1"></span>
+      </nav>
     </div>
   </section>
 
@@ -486,8 +483,11 @@ const routes = {
   "/providers": "providers"
 };
 const fallbackModels = ["gpt-4o-mini", "gpt-4o", "claude-3-5-sonnet-latest", "gemini-1.5-flash", "llama-3.1-70b-versatile"];
+const logPageSize = 50;
 let configCache = [];
 let lastLogsSection = "logs";
+let lastLogSearch = "";
+let logsRequest = null;
 let playgroundSessionID = loadSessionID();
 let playgroundRequest = null;
 
@@ -602,8 +602,9 @@ function showSection(name, options = {}){
 
   const button = document.querySelector(`.nav button[data-section="${name}"]`);
   if(push && button?.dataset.path && location.pathname !== button.dataset.path){
-    history.pushState({section:name}, "", button.dataset.path);
+    history.pushState({section:name}, "", button.dataset.path + (name === "logs" ? lastLogSearch : ""));
   }
+  if(name !== "logs") logsRequest?.abort();
   if(name !== "trace-detail") lastLogsSection = name;
   hydrateSection(name);
 }
@@ -662,14 +663,76 @@ async function loadRecentLogs(){
   }
 }
 
+function currentLogFilters(){
+  const params = new URLSearchParams(location.search);
+  const page = Number(params.get("page"));
+  const status = params.get("status");
+  return {
+    provider: params.get("provider")?.trim() || "",
+    status: ["success", "error", "denied"].includes(status) ? status : "",
+    page: Number.isSafeInteger(page) && page > 0 && page <= Math.floor(Number.MAX_SAFE_INTEGER / logPageSize) ? page : 1
+  };
+}
+
+function showLogsPage({provider, status, page}, replace = false){
+  const params = new URLSearchParams();
+  if(provider) params.set("provider", provider);
+  if(status) params.set("status", status);
+  if(page > 1) params.set("page", String(page));
+  const path = params.size ? `/logs?${params}` : "/logs";
+  if(location.pathname + location.search !== path){
+    if(replace) history.replaceState(history.state, "", path);
+    else history.pushState({section:"logs"}, "", path);
+  }
+  return loadLogs();
+}
+
 async function loadLogs(){
-  const provider = $("log-provider").value;
-  const status = $("log-status").value;
+  logsRequest?.abort();
+  const request = new AbortController();
+  logsRequest = request;
+  lastLogSearch = location.search;
+  const filters = currentLogFilters();
+  const {provider, status, page} = filters;
+  $("log-provider").value = provider;
+  $("log-status").value = status;
+  const previous = $("log-prev");
+  const next = $("log-next");
+  const range = $("log-range");
+  const focused = document.activeElement;
+  const pagerHadFocus = focused === previous || focused === next;
+  previous.disabled = true;
+  next.disabled = true;
+  $("log-range").textContent = "Loading requests…";
+  $("logs-table").innerHTML = "";
+  const offset = (page - 1) * logPageSize;
+  const query = new URLSearchParams({limit:logPageSize, offset, provider, status});
   try{
-    const {data} = await requestJSON(`/api/logs?limit=50&provider=${encodeURIComponent(provider)}&status=${encodeURIComponent(status)}`, {headers: authHeader()});
-    renderLogsTable("logs-table", data.logs || []);
+    const {data} = await requestJSON(`/api/logs?${query}`, {headers:authHeader(), signal:request.signal});
+    if(request.signal.aborted) return;
+    const logs = data.logs || [];
+    const lastPage = Math.max(1, Math.ceil(data.total / logPageSize));
+    if(!logs.length && page > 1){
+      // Rows may have been removed since this link was saved or page opened.
+      return showLogsPage({...filters, page:Math.min(lastPage, page - 1)}, true);
+    }
+    const end = offset + logs.length;
+    const total = Math.max(data.total, end);
+    renderLogsTable("logs-table", logs);
+    previous.disabled = page <= 1;
+    next.disabled = end >= total || !logs.length;
+    range.textContent = logs.length ? `${formatInt(offset + 1)}–${formatInt(end)} of ${formatInt(total)} requests` : "0 requests";
   }catch(err){
+    if(request.signal.aborted) return;
     $("logs-table").innerHTML = `<div class="empty">${escapeHTML(err.message)}</div>`;
+    $("log-range").textContent = "";
+  }finally{
+    if(logsRequest === request){
+      logsRequest = null;
+      if(pagerHadFocus && !request.signal.aborted && document.activeElement === document.body){
+        (focused.disabled ? range : focused).focus({preventScroll:true});
+      }
+    }
   }
 }
 
@@ -990,6 +1053,7 @@ async function toggleConfig(input){
 
 async function viewTrace(traceID, options = {}){
   if(!traceID) return;
+  logsRequest?.abort();
   const push = options.push !== false;
   if(push) history.pushState({traceID}, "", `/traces/${encodeURIComponent(traceID)}`);
   document.querySelectorAll(".section").forEach(section => section.classList.remove("active"));
@@ -1257,10 +1321,23 @@ $("dashboard-key-clear").addEventListener("click", () => {
   location.reload();
 });
 $("ov-window").addEventListener("change", loadMetrics);
-$("log-provider").addEventListener("change", loadLogs);
-$("log-status").addEventListener("change", loadLogs);
+$("log-filters").addEventListener("submit", event => {
+  event.preventDefault();
+  showLogsPage({provider:$("log-provider").value.trim(), status:$("log-status").value, page:1});
+});
+$("log-prev").addEventListener("click", () => {
+  const filters = currentLogFilters();
+  showLogsPage({...filters, page:Math.max(1, filters.page - 1)});
+});
+$("log-next").addEventListener("click", () => {
+  const filters = currentLogFilters();
+  showLogsPage({...filters, page:filters.page + 1});
+});
 $("trace-open").addEventListener("click", () => viewTrace($("trace-lookup").value.trim()));
-$("trace-back").addEventListener("click", () => showSection(lastLogsSection || "logs"));
+$("trace-back").addEventListener("click", () => {
+  if(history.state?.traceID) history.back();
+  else showSection(lastLogsSection || "logs");
+});
 $("pg-send").addEventListener("click", runPlayground);
 $("pg-stop").addEventListener("click", () => playgroundRequest?.abort());
 $("pg-clear").addEventListener("click", () => {$("pg-response").textContent = "No output yet.";$("pg-meta").innerHTML = "";setStatus("pg-status", "", "");});

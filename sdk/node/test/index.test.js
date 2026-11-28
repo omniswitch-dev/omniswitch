@@ -161,6 +161,16 @@ test("defaults and env gateway/key", () => {
   assert.equal(env.options.apiKey, "sk-1");
 });
 
+test("explicit API bases survive clone helpers and take precedence over the environment", () => {
+  withEnv({ OMNISWITCH_GATEWAY_URL: "http://env" }, () => {
+    const baseURL = "https://gateway.example/tenant/api";
+    const client = new sdk.OmniSwitch({ baseURL });
+    assert.equal(client.withProvider("backup").options.baseURL, baseURL);
+    const gateway = new sdk.OmniSwitch({ gatewayUrl: "http://explicit", baseURL });
+    assert.equal(gateway.options.baseURL, "http://explicit/v1");
+  });
+});
+
 test("normalizeGatewayUrl", () => {
   const cases = {
     "http://gw": "http://gw/v1",

@@ -40,7 +40,8 @@ class OmniSwitch(OpenAI):
 
     Args:
         gateway_url: Gateway URL with or without a trailing /v1. Defaults to
-            OMNISWITCH_GATEWAY_URL or http://localhost:8080/v1.
+            base_url, OMNISWITCH_GATEWAY_URL, or http://localhost:8080/v1.
+        base_url: Exact OpenAI API base URL, used when gateway_url is omitted.
         api_key: OmniSwitch API key. Defaults to OMNISWITCH_API_KEY. Use any
             non-empty value when the gateway has authentication disabled.
         config: Dynamic config name or ID sent as x-omniswitch-config.
@@ -69,11 +70,14 @@ class OmniSwitch(OpenAI):
         session_id: Optional[str] = None,
         shadow_provider: Optional[str] = None,
         default_headers: Optional[Mapping[str, str]] = None,
+        *,
+        base_url: Any = None,
         **kwargs: Any,
     ) -> None:
-        base_url = normalize_gateway_url(
-            gateway_url or os.environ.get(ENV_GATEWAY_URL, DEFAULT_GATEWAY_URL)
-        )
+        if gateway_url or not base_url:
+            base_url = normalize_gateway_url(
+                gateway_url or os.environ.get(ENV_GATEWAY_URL, DEFAULT_GATEWAY_URL)
+            )
         key = api_key or os.environ.get(ENV_API_KEY, "omniswitch-no-auth")
         # Precedence: explicit argument > caller-supplied default_headers
         # (including headers set by with_config/with_trace/with_provider) >
@@ -103,7 +107,6 @@ class OmniSwitch(OpenAI):
                 headers[name] = value
         headers = _merge_headers(headers, explicit)
 
-        self._omniswitch_gateway_url = base_url
         self._omniswitch_api_key = key
         self._omniswitch_headers = dict(headers)
         self._omniswitch_client_kwargs = dict(kwargs)
@@ -136,7 +139,7 @@ class OmniSwitch(OpenAI):
 
     def _clone(self, headers: Mapping[str, str]) -> "OmniSwitch":
         return OmniSwitch(
-            gateway_url=self._omniswitch_gateway_url,
+            base_url=self.base_url,
             api_key=self._omniswitch_api_key,
             default_headers=headers,
             **self._omniswitch_client_kwargs,

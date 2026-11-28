@@ -158,6 +158,14 @@ class DefaultsTest(unittest.TestCase):
         self.assertEqual(client.base_url, "http://gw:9000/v1")
         self.assertEqual(client.api_key, "sk-1")
 
+    def test_explicit_base_url_survives_helper_and_beats_environment(self):
+        with clean_env(OMNISWITCH_GATEWAY_URL="http://env"):
+            base_url = "https://gateway.example/tenant/api"
+            client = omniswitch.OmniSwitch(base_url=base_url)
+            self.assertEqual(client.with_provider("backup").base_url, base_url)
+            gateway = omniswitch.OmniSwitch(gateway_url="http://explicit", base_url=base_url)
+            self.assertEqual(gateway.base_url, "http://explicit/v1")
+
     def test_normalize_gateway_url(self):
         cases = {
             "http://gw": "http://gw/v1",

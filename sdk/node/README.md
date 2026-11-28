@@ -44,7 +44,10 @@ const response = await client.chat.completions.create({
 console.log(response.choices[0].message.content);
 ```
 
-The gateway URL may include `/v1`, but does not have to.
+`gatewayUrl` accepts a gateway root or a URL ending in `/v1`. Use `baseURL`
+for an exact API base such as `https://gateway.example/tenant/api`. If both
+are set, `gatewayUrl` takes precedence. The SDK falls back to its environment
+settings when neither is set.
 
 ## Environment
 

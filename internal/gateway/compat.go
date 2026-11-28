@@ -81,16 +81,32 @@ func responsesFromChat(chat provider.ChatResponse) map[string]any {
 		"status":     status,
 		"model":      chat.Model,
 		"output":     output,
-		"usage": map[string]int{
-			"input_tokens":  chat.Usage.PromptTokens,
-			"output_tokens": chat.Usage.CompletionTokens,
-			"total_tokens":  chat.Usage.TotalTokens,
-		},
+		"usage":      responsesUsage(&chat.Usage),
 	}
 	if incompleteReason != "" {
 		response["incomplete_details"] = map[string]string{"reason": incompleteReason}
 	}
 	return response
+}
+
+func responsesUsage(usage *provider.Usage) map[string]any {
+	if usage == nil {
+		usage = &provider.Usage{}
+	}
+	var cached, reasoning int
+	if details := usage.PromptTokensDetails; details != nil {
+		cached = details.CachedTokens
+	}
+	if details := usage.CompletionTokensDetails; details != nil {
+		reasoning = details.ReasoningTokens
+	}
+	return map[string]any{
+		"input_tokens":          usage.PromptTokens,
+		"input_tokens_details":  map[string]int{"cached_tokens": cached},
+		"output_tokens":         usage.CompletionTokens,
+		"output_tokens_details": map[string]int{"reasoning_tokens": reasoning},
+		"total_tokens":          usage.TotalTokens,
+	}
 }
 
 func responsesStatus(finishReason string) (status, incompleteReason string) {
@@ -812,10 +828,7 @@ func (t *responsesStreamTranslator) functionCallItem(call *streamToolCall, statu
 
 func (t *responsesStreamTranslator) completedEvents() []sseEvent {
 	t.completed = true
-	usage := map[string]int{"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-	if t.usage != nil {
-		usage = map[string]int{"input_tokens": t.usage.PromptTokens, "output_tokens": t.usage.CompletionTokens, "total_tokens": t.usage.TotalTokens}
-	}
+	usage := responsesUsage(t.usage)
 	status, incompleteReason := responsesStatus(t.finishReason)
 	response := map[string]any{"id": firstNonEmpty(t.id, "resp_stream"), "object": "response", "status": status, "model": t.model, "usage": usage}
 	terminalEvent := "response.completed"
