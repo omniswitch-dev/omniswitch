@@ -90,7 +90,9 @@ OPENAI_API_KEY=sk-... go run ./cmd/gateway serve
 ```
 
 The gateway starts on `http://localhost:8080` and serves the dashboard at
-`http://localhost:8080/`.
+`http://localhost:8080/`. The dashboard opens in Dark mode by default. Use
+**Theme** to switch to Light or follow your system setting. Your browser
+remembers your choice.
 
 In a second terminal, check setup and make your first request:
 
