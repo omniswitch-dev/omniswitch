@@ -158,6 +158,9 @@ func TestHandlerStreamsSSEFromUpstream(t *testing.T) {
 	if got := recorder.Header().Get("X-Ratelimit-Remaining-Requests"); got != "200" {
 		t.Fatalf("remaining upstream quota = %q, want 200 when the gateway header is absent", got)
 	}
+	if got := recorder.Result().Header.Get("X-Accel-Buffering"); got != "no" {
+		t.Fatalf("X-Accel-Buffering = %q, want no for SSE", got)
+	}
 }
 
 func TestHandlerForwardsOIDCBearerOnlyWhenConfigured(t *testing.T) {

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/omniswitch-dev/omniswitch/internal/gatewayconfig"
@@ -15,6 +16,8 @@ type cliAction int
 const (
 	// actionServe starts the gateway server.
 	actionServe cliAction = iota
+	// actionDemo runs the self-contained local failover walkthrough.
+	actionDemo
 	// actionExit means the command already produced its output; main should
 	// exit with the returned status code without starting a server.
 	actionExit
@@ -27,7 +30,9 @@ Usage:
 
 Commands:
   serve             Start the gateway server (default when no command is given)
+  demo              Try provider failover and inspect the trace without API keys
   validate-config   Validate a gateway config file and exit (defaults to $OMNISWITCH_CONFIG)
+  import-litellm    Convert basic LiteLLM chat routes and ordered fallbacks to OmniSwitch YAML
   doctor            Check a running gateway's health, readiness, and model access
   version           Print version information
   help              Show this help text
@@ -57,6 +62,12 @@ func dispatch(args []string, stdout, stderr io.Writer, env func(string) string) 
 			return actionExit, 2
 		}
 		return actionServe, 0
+	case "demo":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "Usage: omniswitch demo")
+			return actionExit, 2
+		}
+		return actionDemo, 0
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, versionString())
 		return actionExit, 0
@@ -65,6 +76,8 @@ func dispatch(args []string, stdout, stderr io.Writer, env func(string) string) 
 		return actionExit, 0
 	case "doctor":
 		return actionExit, runDoctor(args[1:], stdout, stderr, env)
+	case "import-litellm":
+		return actionExit, runLiteLLMImport(args[1:], stdout, stderr)
 	case "validate-config":
 		path := ""
 		if len(args) > 1 {
@@ -88,6 +101,29 @@ func dispatch(args []string, stdout, stderr io.Writer, env func(string) string) 
 		fmt.Fprint(stderr, helpText)
 		return actionExit, 1
 	}
+}
+
+func runLiteLLMImport(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		fmt.Fprintln(stderr, "Usage: omniswitch import-litellm <config.yaml>")
+		return 2
+	}
+	data, err := os.ReadFile(args[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "omniswitch import-litellm: %v\n", err)
+		return 1
+	}
+	converted, err := gatewayconfig.ImportLiteLLM(data)
+	if err != nil {
+		fmt.Fprintf(stderr, "omniswitch import-litellm: %v\n", err)
+		return 1
+	}
+	if _, err := stdout.Write(converted); err != nil {
+		fmt.Fprintln(stderr, "omniswitch import-litellm: could not write the generated config")
+		return 1
+	}
+	fmt.Fprintln(stderr, "The generated config binds to loopback and requires authentication. Set OMNISWITCH_BOOTSTRAP_API_KEY before the first start.")
+	return 0
 }
 
 func versionString() string {

@@ -733,9 +733,10 @@ unavailable webhook as a guardrail trigger, while `true` ignores its failure.
 ## MCP Targets
 
 The legacy `upstream` is a default HTTP MCP upstream. `targets` adds federated
-HTTP MCP servers. `tools/list` combines allowed target tools under stable
-`target__tool` names, and `tools/call` dispatches the prefixed tool to the
-matching upstream with the target's policy and configured headers. HTTP
+HTTP MCP servers. `tools/list` applies the target policy to each listed tool
+using the upstream tool name and `action.name == "list"`. It combines the
+allowed tools under stable `target__tool` names. `tools/call` dispatches the
+prefixed tool to the matching upstream with the target's policy and configured headers. HTTP
 responses with `text/event-stream` are streamed through without gateway
 buffering, so streamable HTTP and SSE-capable MCP servers work through the same
 endpoint. Set `forward_bearer_token: true` only for targets that require

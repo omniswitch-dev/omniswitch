@@ -188,6 +188,50 @@ func TestHalfOpenLostProbeIsReplacedAfterCooldown(t *testing.T) {
 	}
 }
 
+func TestSupersededProbeVerdictDoesNotChangeCircuit(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		replacement func(Admission)
+		stale       func(Admission)
+		want        CircuitState
+	}{
+		{"success during replacement", nil, Admission.Success, CircuitHalfOpen},
+		{"success after replacement failure", Admission.Failure, Admission.Success, CircuitOpen},
+		{"failure after replacement success", Admission.Success, Admission.Failure, CircuitClosed},
+		{"failure after replacement failure", Admission.Failure, Admission.Failure, CircuitOpen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, clock := halfOpenBreaker(t)
+			stale, ok := b.Acquire("p")
+			if !ok || !stale.Probe() {
+				t.Fatal("first probe was not admitted")
+			}
+			clock.Advance(time.Minute)
+			replacement, ok := b.Acquire("p")
+			if !ok || !replacement.Probe() {
+				t.Fatal("replacement probe was not admitted")
+			}
+			if tc.replacement != nil {
+				tc.replacement(replacement)
+			}
+			clock.Advance(30 * time.Second)
+			tc.stale(stale)
+			if state := b.State("p"); state != tc.want {
+				t.Fatalf("state = %s after stale verdict, want %s", state, tc.want)
+			}
+			if tc.want != CircuitClosed && b.Available("p") {
+				t.Fatal("stale verdict let another request through")
+			}
+			if tc.want == CircuitOpen {
+				clock.Advance(30 * time.Second)
+				if !b.Available("p") {
+					t.Fatal("stale verdict extended the cooldown set by the replacement")
+				}
+			}
+		})
+	}
+}
+
 func TestHalfOpenLateReportsFromOlderCalls(t *testing.T) {
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	b := NewCircuitBreaker(1, time.Minute)
@@ -218,7 +262,7 @@ func TestHalfOpenLateReportsFromOlderCalls(t *testing.T) {
 	if state := b.State("p"); state != CircuitClosed {
 		t.Fatalf("state = %s after a late success, want closed", state)
 	}
-	// The probe's own report afterwards is handled as a closed-state call.
+	// Closing the circuit supersedes the probe. Its later report is ignored.
 	probe.Success()
 	if state := b.State("p"); state != CircuitClosed {
 		t.Fatalf("state = %s, want closed", state)

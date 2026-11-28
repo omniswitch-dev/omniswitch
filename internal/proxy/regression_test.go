@@ -325,12 +325,17 @@ func TestFederatedListParsesSSEAndFollowsCursor(t *testing.T) {
 			}
 			return
 		}
-		_, _ = fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"t2\"}]}}\n\n", request.ID)
+		_, _ = fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"t2\"},{\"name\":\"internalTool\"}]}}\n\n", request.ID)
 	}))
 	t.Cleanup(paged.Close)
 	t.Cleanup(func() { close(release) })
 	plain := &recordingUpstream{}
-	h, err := NewMultiHandler(defaultEngine(t), nil, []TargetConfig{
+	engine, err := policy.NewEngine(policy.Rule{Name: "hide-tool", Expression: `action.name == "list" && tool.name == "internalTool"`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditor := &memoryAuditor{}
+	h, err := NewMultiHandler(engine, auditor, []TargetConfig{
 		{Name: "main", Upstream: plain.server(t).URL},
 		{Name: "a", Upstream: paged.URL, Timeout: 2 * time.Second},
 	})
@@ -341,6 +346,18 @@ func TestFederatedListParsesSSEAndFollowsCursor(t *testing.T) {
 	body := rec.Body.String()
 	if !strings.Contains(body, `"a__t1"`) || !strings.Contains(body, `"a__t2"`) {
 		t.Fatalf("federated list = %s, want a__t1 and a__t2", body)
+	}
+	if strings.Contains(body, "internalTool") {
+		t.Fatalf("federated list = %s, want policy to hide the tool on the second page", body)
+	}
+	foundDenial := false
+	for _, event := range auditor.events {
+		if event.Tool == "internalTool" && event.Decision == "DENY" && event.Target == "a" {
+			foundDenial = true
+		}
+	}
+	if !foundDenial {
+		t.Fatal("tool discovery denial was not audited")
 	}
 	mu.Lock()
 	defer mu.Unlock()

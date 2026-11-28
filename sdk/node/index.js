@@ -75,6 +75,7 @@ class OmniSwitch extends OpenAI {
   constructor(options = {}) {
     const {
       gatewayUrl,
+      baseURL: explicitBaseURL,
       config,
       provider,
       traceId,
@@ -84,14 +85,11 @@ class OmniSwitch extends OpenAI {
       ...openaiOptions
     } = options;
 
-    const baseURL = normalizeGatewayUrl(
-      firstValue(
-        gatewayUrl,
-        process.env.OMNISWITCH_GATEWAY_URL,
-        process.env.SENTINEL_GATEWAY_URL,
-        DEFAULT_GATEWAY_URL,
-      ),
-    );
+    const baseURL = firstValue(gatewayUrl) !== undefined
+      ? normalizeGatewayUrl(gatewayUrl)
+      : firstValue(explicitBaseURL) ?? normalizeGatewayUrl(firstValue(
+        process.env.OMNISWITCH_GATEWAY_URL, process.env.SENTINEL_GATEWAY_URL,
+      ));
     const apiKey = firstValue(
       openaiOptions.apiKey,
       process.env.OMNISWITCH_API_KEY,
@@ -122,7 +120,7 @@ class OmniSwitch extends OpenAI {
     });
 
     this._omniswitch = {
-      gatewayUrl: baseURL,
+      baseURL,
       apiKey,
       headers,
       clientOptions: { ...openaiOptions },
@@ -168,7 +166,7 @@ class OmniSwitch extends OpenAI {
   _clone(headers) {
     return new OmniSwitch({
       ...this._omniswitch.clientOptions,
-      gatewayUrl: this._omniswitch.gatewayUrl,
+      baseURL: this._omniswitch.baseURL,
       apiKey: this._omniswitch.apiKey,
       defaultHeaders: headers,
     });

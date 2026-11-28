@@ -297,6 +297,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, mcp.ErrorResponse(parseErr.ID, parseErr.Code, parseErr.Message, parseErr.Err))
 		return
 	}
+	if err := validateMCPRoutingHeaders(r.Header, rpcReq); err != nil {
+		writeJSON(w, http.StatusBadRequest, mcp.ErrorResponse(rpcReq.ID, mcpHeaderMismatch, "Header mismatch", err))
+		return
+	}
 
 	ctx, span := startServerSpan(r, rpcReq)
 	defer span.End()
@@ -532,14 +536,30 @@ func (h *Handler) handleToolList(w http.ResponseWriter, r *http.Request, rpcReq 
 			continue
 		}
 		upstreamTools, err := h.listTargetTools(r, tgt, rpcReq, key == h.defaultName)
+		if r.Context().Err() != nil {
+			return
+		}
 		if err != nil {
 			log.Printf("mcp tools/list: target %q failed: %v", tgt.name, err)
 		}
 		for _, tool := range upstreamTools {
-			var name string
-			if json.Unmarshal(tool["name"], &name) == nil {
-				tool["name"], _ = json.Marshal(tgt.name + "__" + name)
+			if r.Context().Err() != nil {
+				return
 			}
+			var name string
+			if json.Unmarshal(tool["name"], &name) != nil || name == "" {
+				continue
+			}
+			item := h.listRequest(r, tgt, name)
+			decision, err := tgt.engine.Evaluate(r.Context(), item)
+			if err != nil || !decision.Allowed {
+				if r.Context().Err() != nil {
+					return
+				}
+				h.audit(r, rpcReq.Method, item, decision)
+				continue
+			}
+			tool["name"], _ = json.Marshal(tgt.name + "__" + name)
 			tools = append(tools, tool)
 		}
 	}
@@ -564,10 +584,17 @@ func (h *Handler) listTargetTools(r *http.Request, tgt *target, rpcReq mcp.Reque
 	if len(id) == 0 || string(id) == "null" {
 		id = json.RawMessage(`"omniswitch-tools-list"`)
 	}
+	var clientMeta json.RawMessage
+	if tgt.stdio == nil && r.Header.Get(mcpVersionHeader) == modernMCPVersion {
+		clientMeta = mcpClientMetadata(rpcReq)
+	}
 	var tools []map[string]json.RawMessage
 	cursor := ""
 	for page := 0; page < maxListPages; page++ {
 		params := map[string]json.RawMessage{}
+		if clientMeta != nil {
+			params["_meta"] = clientMeta
+		}
 		if cursor != "" {
 			params["cursor"], _ = json.Marshal(cursor)
 		}
@@ -705,7 +732,7 @@ func (h *Handler) forwardToTarget(w http.ResponseWriter, r *http.Request, tgt *t
 	}
 	ctx, headersArrived, cancel := withHeaderDeadline(r.Context(), tgt.callTimeout())
 	defer cancel()
-	response, err := h.targetRequest(ctx, tgt, body, r.Header, isDefault)
+	response, err := h.targetRequest(ctx, tgt, body, r.Header, rpcReq, isDefault)
 	if !headersArrived() {
 		if err == nil {
 			response.Body.Close()
@@ -734,8 +761,12 @@ func (h *Handler) forwardToTarget(w http.ResponseWriter, r *http.Request, tgt *t
 			w.Header().Add(key, value)
 		}
 	}
+	streaming := isEventStream(response.Header.Get("Content-Type"))
+	if streaming {
+		w.Header().Set("X-Accel-Buffering", "no")
+	}
 	w.WriteHeader(response.StatusCode)
-	streamTargetResponse(w, response.Body, response.Header.Get("Content-Type"))
+	streamTargetResponse(w, response.Body, streaming)
 }
 
 // errNoResponseHeaders reports an HTTP target that sent no response headers
@@ -765,7 +796,7 @@ func (h *Handler) callTarget(ctx context.Context, tgt *target, body []byte, id j
 	}
 	ctx, cancel := context.WithTimeout(ctx, tgt.callTimeout())
 	defer cancel()
-	response, err := h.targetRequest(ctx, tgt, body, incoming, forwardSession)
+	response, err := h.targetRequest(ctx, tgt, body, incoming, mcp.Request{Method: "tools/list", HasID: true}, forwardSession)
 	if err != nil {
 		return nil, err
 	}
@@ -773,7 +804,7 @@ func (h *Handler) callTarget(ctx context.Context, tgt *target, body []byte, id j
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("upstream returned HTTP %d", response.StatusCode)
 	}
-	if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+	if isEventStream(response.Header.Get("Content-Type")) {
 		return readSSEReply(response.Body, id)
 	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, maxBufferedResponseBytes+1))
@@ -786,7 +817,7 @@ func (h *Handler) callTarget(ctx context.Context, tgt *target, body []byte, id j
 	return payload, nil
 }
 
-func (h *Handler) targetRequest(ctx context.Context, tgt *target, body []byte, incoming http.Header, forwardSession bool) (*http.Response, error) {
+func (h *Handler) targetRequest(ctx context.Context, tgt *target, body []byte, incoming http.Header, rpcReq mcp.Request, forwardSession bool) (*http.Response, error) {
 	if tgt.upstream == nil {
 		return nil, fmt.Errorf("HTTP target is not configured")
 	}
@@ -796,7 +827,7 @@ func (h *Handler) targetRequest(ctx context.Context, tgt *target, body []byte, i
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	forwarded := []string{"Accept", "Mcp-Protocol-Version", "Last-Event-ID"}
+	forwarded := []string{"Accept", mcpVersionHeader, "Last-Event-ID"}
 	if forwardSession {
 		// The client's MCP session was negotiated with the default target;
 		// it means nothing to (and must not leak to) other targets.
@@ -832,11 +863,22 @@ func (h *Handler) targetRequest(ctx context.Context, tgt *target, body []byte, i
 	for key, value := range tgt.headers {
 		req.Header.Set(key, value)
 	}
+	if hasModernMCPRouting(incoming, rpcReq) {
+		setMCPRoutingHeaders(req.Header, rpcReq)
+		if rpcReq.Method == "tools/call" {
+			forwardMCPParamHeaders(req.Header, incoming)
+		}
+	}
 	return h.client.Do(req)
 }
 
-func streamTargetResponse(w http.ResponseWriter, body io.Reader, contentType string) {
-	if !strings.Contains(strings.ToLower(contentType), "text/event-stream") {
+func isEventStream(contentType string) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	return strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream")
+}
+
+func streamTargetResponse(w http.ResponseWriter, body io.Reader, streaming bool) {
+	if !streaming {
 		_, _ = io.Copy(w, body)
 		return
 	}

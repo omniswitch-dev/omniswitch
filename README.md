@@ -1,7 +1,7 @@
 # <p align="center"><img src="https://raw.githubusercontent.com/omniswitch-dev/omniswitch-website/main/public/favicon.svg" width="48" height="48" alt="OmniSwitch Logo" /><br/>OmniSwitch</p>
 
 <p align="center">
-  <strong>Open-source AI gateway, guardrail, and agent-protocol layer for production teams</strong>
+  <strong>Self-hosted AI and MCP gateway with provider failover, tool policies, and request traces</strong>
 </p>
 
 <p align="center">
@@ -18,6 +18,33 @@ observing LLM traffic across OpenAI-compatible clients, provider backends, MCP
 tools, and basic A2A agent discovery. It runs as a single Go binary with SQLite
 as the built-in store; Redis is optional when you need shared request limits
 across multiple gateway replicas.
+
+## Try failover without an API key
+
+From this checkout with Go installed, run:
+
+```sh
+go run ./cmd/gateway demo
+```
+
+The same `support-chat` alias routes to the primary, to the backup during a
+simulated outage, and back to the primary after recovery. The trace records
+each provider attempt:
+
+```text
+Primary healthy: primary-chat | trace: primary (ok)
+Primary returns 503: backup-chat | trace: primary (error) -> backup (ok)
+Primary restored: primary-chat | trace: primary (ok)
+```
+
+Both providers are local mocks and the demo cleans up its temporary data.
+The dashboard recording below shows the primary returning HTTP 503, the backup
+completing the same request, and the primary serving traffic again.
+
+![OmniSwitch request traces showing primary success, an HTTP 503 followed by a successful backup attempt, and primary recovery](docs/assets/failover-trace.gif)
+
+Run the [local failover walkthrough](docs/FAILOVER_QUICKSTART.md) to inspect
+these traces in your own dashboard.
 
 ## Key Capabilities
 
@@ -79,8 +106,6 @@ calling a model. The `curl` request uses your configured provider and its normal
 pricing. Open the dashboard's Playground to try prompts and inspect requests.
 For existing apps, use the [standard SDK examples](docs/AGENT_WORKFLOWS.md) with
 your gateway URL and key; no OmniSwitch-specific SDK is required.
-
-To try routing without a provider key, run the [local failover quickstart](docs/FAILOVER_QUICKSTART.md).
 
 Authentication is **off by default**. With auth off and no listen address
 configured, the gateway listens on `127.0.0.1:8080` only, so it is reachable

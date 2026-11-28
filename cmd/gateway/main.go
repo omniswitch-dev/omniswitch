@@ -42,6 +42,16 @@ func main() {
 	if action == actionExit {
 		os.Exit(code)
 	}
+	if action == actionDemo {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		err := runDemo(ctx, os.Stdout)
+		stop()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "omniswitch demo: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	runServe()
 }
 
@@ -153,6 +163,11 @@ func runServe() {
 	vaultHandler := vault.NewHandler(vaultManager)
 	dash := dashboard.New(st)
 	dash.SetConfigPath(settings.configPath)
+	if settings.prometheusEnabled {
+		firstContent := &telemetry.StreamFirstContentHistogram{}
+		gw.SetStreamFirstContentHistogram(firstContent)
+		dash.SetStreamFirstContentHistogram(firstContent)
+	}
 
 	var mcpHandler *mcpproxy.Handler
 	if settings.mcpEnabled {

@@ -109,12 +109,15 @@ Supported request fields:
 For tool loops, resend the full history: original messages, returned
 `function_call` items, and a `function_call_output` for each call. Function calls
 require `call_id`, `name`, and JSON-object `arguments`; tool results require a
-matching unresolved `call_id` and string `output`. Consecutive calls become one
-assistant turn, including parallel calls. See [agent workflows](AGENT_WORKFLOWS.md).
+matching unresolved `call_id` and `output` as a string or an array of
+`input_text` parts. Text parts are joined in order with newlines. Consecutive
+calls become one assistant turn, including parallel calls. See
+[agent workflows](AGENT_WORKFLOWS.md).
 
 HTTP 400 is returned for built-in tools, unknown item/content types, invalid
-choices or tool history, non-string tool results, and requests for stored state
-(`previous_response_id`, non-null `conversation`, `store: true`, or
+choices or tool history, unsupported tool result parts such as images and
+files, and requests for stored state (`previous_response_id`, non-null
+`conversation`, `store: true`, or
 `background: true`). Unmodeled fields, including `reasoning`, are still ignored.
 This is a stateless compatibility subset, not full Responses parity.
 
@@ -132,6 +135,12 @@ or reports a content filter, the response has status `incomplete` and
 Streaming emits `response.incomplete` and preserves partial output. Treat tool
 calls marked `incomplete` as partial, since their arguments may be unfinished.
 A mid-stream error sends `response.failed`.
+
+JSON responses and terminal streaming responses include cached input tokens in
+`usage.input_tokens_details.cached_tokens` and reasoning tokens in
+`usage.output_tokens_details.reasoning_tokens`. These counts come from the
+provider's usage report and default to zero when omitted. With native Anthropic
+streaming, `input_tokens` retains the provider's uncached input count.
 
 ### `POST /v1/messages`
 
@@ -162,9 +171,10 @@ are ignored. No extended-thinking, prompt-cache-control, or full vendor parity
 is claimed.
 
 Non-streaming output includes `text` and `tool_use` blocks, with parsed JSON
-inputs, usage, and `stop_reason: tool_use` for tool turns. Invalid upstream JSON
-arguments return HTTP 502. Streaming uses Anthropic SSE events with
-`input_json_delta` for tool arguments. Custom-tool `strict` is forwarded to
+inputs, usage, and `stop_reason: tool_use` for tool turns. A provider content
+filter maps to `stop_reason: refusal` in both JSON and streaming responses.
+Invalid upstream JSON arguments return HTTP 502. Streaming uses Anthropic SSE
+events with `input_json_delta` for tool arguments. Custom-tool `strict` is forwarded to
 OpenAI-compatible and native Anthropic providers; Google/Bedrock adapters reject
 `strict: true` rather than silently discarding it.
 
@@ -801,6 +811,11 @@ Alias for the MCP tool-call gateway.
 
 The MCP gateway supports JSON-RPC over HTTP, including streaming
 `text/event-stream` responses from streamable HTTP/SSE-capable upstreams.
+For HTTP requests declaring MCP `2026-07-28`, the gateway validates the standard
+routing headers against the request body and regenerates them after routing.
+It forwards tool parameter headers unchanged and retains the standard client
+metadata on federated list requests. This support covers request routing;
+targets still handle their own protocol lifecycle and capabilities.
 Targets can opt into OIDC bearer-token delegation with
 `forward_bearer_token: true`, or exchange the OIDC caller's token for a
 target token with `token_exchange` (RFC 8693). Local OmniSwitch API keys are

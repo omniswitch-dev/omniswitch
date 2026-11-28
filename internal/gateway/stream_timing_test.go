@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/omniswitch-dev/omniswitch/internal/guardrail"
 	"github.com/omniswitch-dev/omniswitch/internal/provider"
 	"github.com/omniswitch-dev/omniswitch/internal/store"
+	"github.com/omniswitch-dev/omniswitch/internal/telemetry"
 )
 
 func TestStreamFirstContentTrace(t *testing.T) {
@@ -53,6 +55,8 @@ func TestStreamFirstContentTrace(t *testing.T) {
 			h, st := newHardeningHandler(t, guardrails, scriptedProvider{
 				name: "test", model: "test-model", content: "cached answer", chunks: tc.chunks,
 			})
+			histogram := &telemetry.StreamFirstContentHistogram{}
+			h.SetStreamFirstContentHistogram(histogram)
 			h.SetStreamGuardrailBuffer(tc.guardrail != "")
 			if tc.cache {
 				warm := doRequest(h.ChatCompletions, tc.path, strings.Replace(tc.body, `"stream":true`, `"stream":false`, 1), nil)
@@ -96,6 +100,10 @@ func TestStreamFirstContentTrace(t *testing.T) {
 			}
 			if want := tc.wantProvider != ""; count > 1 || (count == 1) != want {
 				t.Fatalf("first-content span count = %d; want one: %v", count, want)
+			}
+			metrics := string(histogram.AppendPrometheus(nil))
+			if want := "omniswitch_stream_first_content_seconds_count " + strconv.Itoa(count) + "\n"; !strings.Contains(metrics, want) {
+				t.Fatalf("histogram count should match first-content spans (%d):\n%s", count, metrics)
 			}
 		})
 	}

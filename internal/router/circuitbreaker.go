@@ -20,7 +20,8 @@ const (
 // circuit; its failure opens it again for a new cooldown; a probe that ends
 // without a verdict (for example the caller cancelled) is released so the
 // next request can probe. A probe that reports nothing within cooldown is
-// treated as lost and the next request may take its place.
+// treated as lost and the next request may take its place. Replaced probes
+// cannot change the state of the circuit.
 //
 // Reports from requests that were admitted before the circuit opened can
 // arrive while it is half-open. A late success closes the circuit (the
@@ -61,7 +62,7 @@ func (a Admission) Probe() bool { return a.probe != 0 }
 // Success records that the provider answered; it closes the circuit.
 func (a Admission) Success() {
 	if a.breaker != nil {
-		a.breaker.recordSuccess(a.provider)
+		a.breaker.recordSuccess(a.provider, a.probe)
 	}
 }
 
@@ -155,7 +156,7 @@ func (b *CircuitBreaker) Available(providerName string) bool {
 // RecordSuccess records a success that is not tied to an Admission. It
 // closes the circuit.
 func (b *CircuitBreaker) RecordSuccess(providerName string) {
-	b.recordSuccess(providerName)
+	b.recordSuccess(providerName, 0)
 }
 
 // RecordFailure records a failure that is not tied to an Admission. It is
@@ -165,10 +166,13 @@ func (b *CircuitBreaker) RecordFailure(providerName string) {
 	b.recordFailure(providerName, 0)
 }
 
-func (b *CircuitBreaker) recordSuccess(providerName string) {
+func (b *CircuitBreaker) recordSuccess(providerName string, probe uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	entry := b.entry(providerName)
+	if probe != 0 && (entry.state != CircuitHalfOpen || entry.probe != probe) {
+		return
+	}
 	entry.state = CircuitClosed
 	entry.failures = 0
 	entry.openUntil = time.Time{}
@@ -180,12 +184,14 @@ func (b *CircuitBreaker) recordFailure(providerName string, probe uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	entry := b.entry(providerName)
+	if probe != 0 && (entry.state != CircuitHalfOpen || entry.probe != probe) {
+		return
+	}
 	now := b.now()
 	entry.lastFailure = now
 	if entry.state == CircuitHalfOpen {
-		if probe == 0 || probe != entry.probe {
-			// A late failure from a call admitted before the circuit
-			// opened, or from a probe already counted as lost.
+		if probe == 0 {
+			// A late failure from a call admitted before the circuit opened.
 			return
 		}
 		entry.state = CircuitOpen

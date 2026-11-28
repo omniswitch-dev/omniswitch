@@ -84,6 +84,18 @@ process restarts. The legacy rolling series, including
 `omniswitch_requests_total`, remain available for existing dashboards. Use the
 new counter for `rate()` or `increase()` queries.
 
+The `omniswitch_stream_first_content_seconds` histogram measures elapsed time
+to the first assistant text or tool call flushed by the gateway. It counts
+live streams, cache replays, and buffered responses. Streams that emit no
+content have no observation. The buckets, count, and sum are per process and
+reset on restart.
+
+For fleet-wide p95 first-content latency in seconds:
+
+```promql
+histogram_quantile(0.95, sum by (le) (rate(omniswitch_stream_first_content_seconds_bucket[5m])))
+```
+
 ## Built-in trace waterfall
 
 The dashboard renders per-request waterfalls from span data recorded in the
