@@ -15,6 +15,10 @@ OmniSwitch follows [SemVer](https://semver.org/) with beta-specific caveats whil
 
 Starting with v0.2.0, releases publish keyless cosign signatures for `checksums.txt` (`checksums.txt.sig` and `checksums.txt.pem`), a Syft SPDX JSON SBOM per archive, signed multi-arch image manifests, and GitHub build-provenance attestations for the archives, checksums, and image. Older releases may provide checksums only.
 
+The Release workflow verifies the published signatures and attestations before
+running install checks for the same tag. To rerun the checks, open **Actions →
+Install verification → Run workflow** and enter the release tag.
+
 ### Verify a download
 
 Install [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and a recent [GitHub CLI](https://cli.github.com/). `gh` needs GitHub authentication to look up attestations. Download these files into an empty directory; change the tag and platform as needed:

@@ -130,3 +130,13 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --bundle-from-oci \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
             --source-ref "$GITHUB_REF"
+
+  install-verify:
+    name: Verify release installations
+    needs: goreleaser
+    # A release published with GITHUB_TOKEN does not trigger a separate run.
+    uses: ./.github/workflows/install-verify.yml
+    permissions:
+      contents: read
+    with:
+      tag: ${{ github.ref_name }}

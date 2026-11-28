@@ -2,10 +2,16 @@ name: Install verification
 
 # Exercises every documented install path against a real (or manually chosen)
 # release: binaries on 5 platforms, Homebrew, Docker, Kustomize, and Helm.
-# Runs automatically when a release is published, or on demand against any
-# tag via workflow_dispatch.
+# The release workflow calls this after verifying the published assets.
+# Releases published separately or on-demand checks can also start it.
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to verify"
+        required: true
+        type: string
   release:
     types: [published]
   workflow_dispatch:
@@ -29,13 +35,12 @@ jobs:
       - name: Resolve
         id: resolve
         shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
-          TAG="${{ github.event.release.tag_name }}"
-          if [ -z "${TAG}" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          fi
-          if [ -z "${TAG}" ]; then
-            echo "::error::No tag available (neither release.tag_name nor workflow_dispatch input.tag)"
+          # Versions also become Docker image tags, which cannot contain '+'.
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || [ "${#TAG}" -gt 129 ]; then
+            echo "::error::Expected a release tag like v0.2.0 or v0.2.0-beta.1"
             exit 1
           fi
           VERSION="${TAG#v}"
@@ -171,6 +176,8 @@ jobs:
     name: Kubernetes (kind + Kustomize + Helm)
     needs: [resolve, docker]
     runs-on: ubuntu-latest
+    env:
+      VERIFY_BOOTSTRAP_API_KEY: dummy-bootstrap-key-not-for-real-use
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -195,7 +202,7 @@ jobs:
           kubectl -n omniswitch set env deployment/omniswitch-gateway \
             OPENAI_API_KEY=dummy \
             OMNISWITCH_VAULT_KEY=dummy-verification-key-not-for-real-use \
-            OMNISWITCH_BOOTSTRAP_API_KEY=dummy-bootstrap-key-not-for-real-use
+            OMNISWITCH_BOOTSTRAP_API_KEY="$VERIFY_BOOTSTRAP_API_KEY"
           kubectl -n omniswitch rollout status deployment/omniswitch-gateway --timeout=180s
 
       - name: Health-check via Kustomize deployment
@@ -215,7 +222,9 @@ jobs:
             echo "::error::/healthz never returned 200 on the Kustomize deployment"; exit 1
           fi
           for path in /healthz /readyz /v1/models; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18081${path}")
+            auth=()
+            if [ "$path" = /v1/models ]; then auth=(-H "Authorization: Bearer $VERIFY_BOOTSTRAP_API_KEY"); fi
+            code=$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" "http://127.0.0.1:18081${path}")
             echo "GET ${path} -> ${code}"
             if [ "$code" != "200" ]; then echo "::error::GET ${path} returned ${code}"; exit 1; fi
           done
@@ -230,7 +239,7 @@ jobs:
             --set image.tag="${{ needs.resolve.outputs.version }}" \
             --set secrets.OPENAI_API_KEY=dummy \
             --set secrets.OMNISWITCH_VAULT_KEY=dummy-verification-key-not-for-real-use \
-            --set secrets.OMNISWITCH_BOOTSTRAP_API_KEY=dummy-bootstrap-key-not-for-real-use \
+            --set-string secrets.OMNISWITCH_BOOTSTRAP_API_KEY="$VERIFY_BOOTSTRAP_API_KEY" \
             --wait --timeout 3m
 
       - name: Health-check via Helm release
@@ -250,7 +259,9 @@ jobs:
             echo "::error::/healthz never returned 200 on the Helm release"; exit 1
           fi
           for path in /healthz /readyz /v1/models; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:18082${path}")
+            auth=()
+            if [ "$path" = /v1/models ]; then auth=(-H "Authorization: Bearer $VERIFY_BOOTSTRAP_API_KEY"); fi
+            code=$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" "http://127.0.0.1:18082${path}")
             echo "GET ${path} -> ${code}"
             if [ "$code" != "200" ]; then echo "::error::GET ${path} returned ${code}"; exit 1; fi
           done
