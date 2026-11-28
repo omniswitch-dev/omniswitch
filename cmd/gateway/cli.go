@@ -16,6 +16,8 @@ type cliAction int
 const (
 	// actionServe starts the gateway server.
 	actionServe cliAction = iota
+	// actionDemo runs the self-contained local failover walkthrough.
+	actionDemo
 	// actionExit means the command already produced its output; main should
 	// exit with the returned status code without starting a server.
 	actionExit
@@ -28,6 +30,7 @@ Usage:
 
 Commands:
   serve             Start the gateway server (default when no command is given)
+  demo              Try provider failover and inspect the trace without API keys
   validate-config   Validate a gateway config file and exit (defaults to $OMNISWITCH_CONFIG)
   import-litellm    Convert basic LiteLLM chat routes and ordered fallbacks to OmniSwitch YAML
   doctor            Check a running gateway's health, readiness, and model access
@@ -59,6 +62,12 @@ func dispatch(args []string, stdout, stderr io.Writer, env func(string) string) 
 			return actionExit, 2
 		}
 		return actionServe, 0
+	case "demo":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, "Usage: omniswitch demo")
+			return actionExit, 2
+		}
+		return actionDemo, 0
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, versionString())
 		return actionExit, 0

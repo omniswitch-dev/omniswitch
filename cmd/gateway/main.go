@@ -42,6 +42,16 @@ func main() {
 	if action == actionExit {
 		os.Exit(code)
 	}
+	if action == actionDemo {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		err := runDemo(ctx, os.Stdout)
+		stop()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "omniswitch demo: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	runServe()
 }
 

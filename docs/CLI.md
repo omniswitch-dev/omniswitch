@@ -9,6 +9,7 @@ Usage:
 
 Commands:
   serve             Start the gateway server (default when no command is given)
+  demo              Try provider failover and inspect the trace without API keys
   validate-config   Validate a gateway config file and exit (defaults to $OMNISWITCH_CONFIG)
   import-litellm    Convert basic LiteLLM chat routes and ordered fallbacks to OmniSwitch YAML
   doctor            Check a running gateway's health, readiness, and model access
@@ -22,6 +23,14 @@ Flags:
 
 `--help`, `--version`, `validate-config`, and `import-litellm` can run while
 a gateway instance is already listening.
+
+## `omniswitch demo`
+
+Run a local failover walkthrough with two mock providers on temporary loopback
+ports. It sends one model alias through the gateway before, during, and after
+a simulated HTTP 503, then prints the selected model and recorded attempts.
+The demo uses a temporary SQLite store and removes it when the command exits.
+Try it from this checkout using `go run ./cmd/gateway demo`.
 
 ## `omniswitch serve`
 

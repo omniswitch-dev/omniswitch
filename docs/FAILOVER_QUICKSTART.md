@@ -1,5 +1,9 @@
 # Try model failover locally
 
+For an automated walkthrough from the repository root, run
+`go run ./cmd/gateway demo`. It checks primary, fallback, and recovery using
+local mock providers and prints the provider attempts from the gateway trace.
+
 Use the same `support-chat` request to see OmniSwitch switch from one upstream
 model to another after a failure. Both providers are local mocks. You need the
 repository checkout, Go as specified in `go.mod`, `curl`, and `jq`.
