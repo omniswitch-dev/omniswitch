@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 
 	"github.com/omniswitch-dev/omniswitch/internal/adapter/mcp"
 	"github.com/omniswitch-dev/omniswitch/internal/provider"
 )
+
+const a2aSendStreamingMessageMethod = "SendStreamingMessage"
 
 // A2AAgentCard publishes the A2A v1 Agent Card. Discovery is intentionally
 // public; task execution at /a2a remains protected by the normal gateway
@@ -33,6 +36,8 @@ func (h *Handler) A2AAgentCard(w http.ResponseWriter, r *http.Request) {
 // by OpenAI-compatible clients, preserving routing, budgets, guardrails,
 // cache isolation, logs, and provider telemetry.
 func (h *Handler) A2A(w http.ResponseWriter, r *http.Request) {
+	r, span := startInferenceSpan(r, "/a2a")
+	defer span.End()
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeA2AError(w, nil, -32600, "Invalid Request")
@@ -52,7 +57,7 @@ func (h *Handler) A2A(w http.ResponseWriter, r *http.Request) {
 	switch request.Method {
 	case "SendMessage", "message/send":
 		h.a2aSendMessage(w, r, request, false)
-	case "SendMessageStream", "message/stream":
+	case a2aSendStreamingMessageMethod, "SendMessageStream", "message/stream":
 		h.a2aSendMessage(w, r, request, true)
 	case "GetTask", "tasks/get":
 		h.a2aGetTask(w, r, request)
@@ -153,9 +158,13 @@ func a2aRequestModel(params json.RawMessage, header string) (string, error) {
 
 type a2aSendMessageRequest struct {
 	Message struct {
-		ContextID string `json:"contextId,omitempty"`
+		ContextID string          `json:"contextId,omitempty"`
+		TaskID    json.RawMessage `json:"taskId,omitempty"`
 		Parts     []struct {
-			Text string `json:"text,omitempty"`
+			Text string          `json:"text,omitempty"`
+			Raw  json.RawMessage `json:"raw,omitempty"`
+			URL  json.RawMessage `json:"url,omitempty"`
+			Data json.RawMessage `json:"data,omitempty"`
 		} `json:"parts"`
 	} `json:"message"`
 }
@@ -176,8 +185,24 @@ func (h *Handler) a2aSendMessage(w http.ResponseWriter, r *http.Request, request
 		writeA2AError(w, request.ID, -32602, "Invalid params")
 		return
 	}
+	v1Stream := request.Method == a2aSendStreamingMessageMethod
+	if v1Stream && len(input.Message.TaskID) > 0 {
+		var taskID string
+		if err := json.Unmarshal(input.Message.TaskID, &taskID); err != nil {
+			writeA2AError(w, request.ID, -32602, "message.taskId must be a string")
+			return
+		}
+		if taskID != "" {
+			writeA2AError(w, request.ID, -32004, "streaming messages must start a new task")
+			return
+		}
+	}
 	parts := make([]string, 0, len(input.Message.Parts))
 	for _, part := range input.Message.Parts {
+		if v1Stream && (len(part.Raw) > 0 || len(part.URL) > 0 || len(part.Data) > 0) {
+			writeA2AError(w, request.ID, -32005, "only text parts are supported")
+			return
+		}
 		if text := strings.TrimSpace(part.Text); text != "" {
 			parts = append(parts, text)
 		}
@@ -201,6 +226,9 @@ func (h *Handler) a2aSendMessage(w http.ResponseWriter, r *http.Request, request
 	defer cancel()
 	keyID, workspaceID := a2aCaller(r)
 	task := newA2ATask(input.Message.ContextID, keyID, workspaceID, cancel)
+	if v1Stream && strings.TrimSpace(task.contextID) == "" {
+		task.contextID = "ctx_" + strings.TrimPrefix(task.id, "task_")
+	}
 	a2aTasks.put(task)
 
 	if stream {
@@ -208,7 +236,14 @@ func (h *Handler) a2aSendMessage(w http.ResponseWriter, r *http.Request, request
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("Connection", "keep-alive")
 		w.WriteHeader(http.StatusOK)
-		writeA2AStreamResult(w, request.ID, statusUpdate(task.snapshot(), false, nil))
+		view := task.snapshot()
+		if v1Stream {
+			writeA2AStreamResult(w, request.ID, map[string]any{"task": map[string]any{
+				"id": view.ID, "contextId": view.ContextID, "status": a2aV1Status(view),
+			}})
+		} else {
+			writeA2AStreamResult(w, request.ID, statusUpdate(view, false, nil))
+		}
 	}
 
 	chatRequest := provider.ChatRequest{Model: model, Messages: []provider.Message{{Role: "user", Content: strings.Join(parts, "\n")}}}
@@ -243,6 +278,10 @@ func (h *Handler) a2aSendMessage(w http.ResponseWriter, r *http.Request, request
 		})
 	}
 
+	if v1Stream {
+		writeA2AV1StreamEnd(w, request.ID, view, gatewayMetadata(headers))
+		return
+	}
 	if stream {
 		// Response headers can no longer be sent once the stream started, so
 		// gateway metadata (provider, cost, ...) travels in the final frame.
@@ -265,6 +304,38 @@ func (h *Handler) a2aSendMessage(w http.ResponseWriter, r *http.Request, request
 		return
 	}
 	writeA2AResponse(w, request.ID, view)
+}
+
+func a2aV1Status(view a2aTaskView) a2aTaskStatus {
+	status := view.Status
+	status.State = "TASK_STATE_" + strings.ToUpper(status.State)
+	if status.Message != nil {
+		status.Message = maps.Clone(status.Message)
+		status.Message["messageId"] = "msg_" + view.ID + "_status"
+		status.Message["taskId"] = view.ID
+		status.Message["contextId"] = view.ContextID
+	}
+	return status
+}
+
+func writeA2AV1StreamEnd(w http.ResponseWriter, id json.RawMessage, view a2aTaskView, metadata map[string]string) {
+	if view.Status.State == a2aStateCompleted && len(view.Artifacts) > 0 {
+		artifact := view.Artifacts[len(view.Artifacts)-1]
+		parts := make([]map[string]any, len(artifact.Parts))
+		for i, part := range artifact.Parts {
+			parts[i] = maps.Clone(part)
+			delete(parts[i], "kind")
+		}
+		artifact.Parts = parts
+		writeA2AStreamResult(w, id, map[string]any{"artifactUpdate": map[string]any{
+			"taskId": view.ID, "contextId": view.ContextID, "artifact": artifact, "lastChunk": true,
+		}})
+	}
+	update := map[string]any{"taskId": view.ID, "contextId": view.ContextID, "status": a2aV1Status(view)}
+	if len(metadata) > 0 {
+		update["metadata"] = metadata
+	}
+	writeA2AStreamResult(w, id, map[string]any{"statusUpdate": update})
 }
 
 func statusUpdate(view a2aTaskView, final bool, metadata map[string]string) map[string]any {

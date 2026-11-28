@@ -4,10 +4,8 @@
 # key, payload logging off (the documented safe default -- see
 # examples/gateway-config.yaml comment), circuit breaker, retries/timeouts,
 # and Prometheus on. Cache and guardrails are enabled only in the scenarios
-# that specifically target them (S6, S8), per bench/README.md 3.7 parity
-# rules, so they are left present-but-inert here (cache_scope set, no
-# guardrail rules configured) to match "documented production defaults"
-# without pre-empting the cache/guardrail scenario cells.
+# that specifically target them (S6, S8), per the benchmark parity rules.
+# Keep the production stream buffering default.
 apiVersion: omniswitch.dev/v1
 kind: GatewayConfig
 
@@ -16,7 +14,7 @@ gateway:
   data_dir: "/data"
   auth: true # requires OMNISWITCH_BOOTSTRAP_API_KEY on first run
   log_payloads: false
-  cache_scope: api_key
+  cache_threshold: 0
   circuit_breaker_failures: 5
   circuit_breaker_cooldown: 60s
   max_request_bytes: 10485760

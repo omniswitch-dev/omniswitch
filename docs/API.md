@@ -213,20 +213,25 @@ A2A clients with `Cache-Control` and `ETag` validators.
 
 ### `POST /a2a`
 
-Accepts A2A v1 JSON-RPC requests. A message's text parts go through the same
+Accepts a subset of A2A v1 JSON-RPC. A message's text parts go through the same
 chat-completions path that OpenAI-compatible clients use. Provide the model
 with `metadata.model` or the `x-omniswitch-model` header.
 
 Supported A2A methods:
 
 - `SendMessage` (alias `message/send`): runs the inference and returns the
-  completed task, with the reply as an artifact.
-- `SendMessageStream` (alias `message/stream`): returns SSE frames, each
-  `data: <JSON-RPC response>`. The first frame is a `status-update` with the
-  `working` state. After the inference completes, the stream sends an
-  `artifact-update` with the whole reply and a final `status-update`. The
-  stream does not send tokens incrementally.
-- `GetTask` (alias `tasks/get`): returns a task.
+  completed task directly in `result`, with the reply as an artifact.
+- [`SendStreamingMessage`](https://a2a-protocol.org/v1.0.1/specification/#942-sendstreamingmessage)
+  starts a new text task and opens an SSE stream. The first JSON-RPC result
+  contains `task` with state `TASK_STATE_WORKING`. On success, the gateway sends
+  one `artifactUpdate` with the whole reply. A final `statusUpdate` carries the
+  terminal state and available gateway response metadata. The gateway uses
+  the supplied `message.contextId` or generates one. Use `GetTask` to inspect a
+  completed task and `CancelTask` to cancel a working task.
+- `SendMessageStream` (alias `message/stream`) retains the legacy
+  `status-update` and `artifact-update` result format.
+- `GetTask` (alias `tasks/get`): returns a task using the legacy task
+  representation, including lowercase state values.
 - `CancelTask` (alias `tasks/cancel`): cancels a working task and stops its
   inference. A finished task returns error `-32002`.
 - `GetExtendedAgentCard`
@@ -247,7 +252,8 @@ When authorization rules are configured, the gateway reads at most 1 MiB of
 a `POST /a2a` or `POST /v1/*` body to evaluate them. A larger body gets HTTP
 403 `invalid request body for authorization policy`.
 
-Push notifications and outbound A2A client calls are not implemented.
+Token-by-token output, task continuation and subscription, push
+notifications, and outbound A2A client calls are outside this subset.
 
 ## Health Checks
 

@@ -32,16 +32,14 @@
 - **Retries/timeouts.** `timeout: 10s`, `max_retries: 2`,
   `retry_backoff: 500ms`, `retry_codes: [429,500,502,503,504]` in the
   production cell, matching the parity matrix in `bench/README.md`.
-- **Cache.** Not enabled by default in either cell (`cache_scope` is set
-  but no cache TTL is configured, so nothing is cached). Scenario S6
-  overlays a cache-specific config with `cache_ttl` and, for the
-  semantic-cache cell, `cache_threshold: 0.95` (the project's own documented
-  default). **State precisely:** OmniSwitch's "semantic" cache is
+- **Cache.** Both baseline cells explicitly disable caching with
+  `cache_threshold: 0`. Set `cache_threshold: 0.95` and the desired `cache_ttl`
+  for the S6 cache scenario. OmniSwitch's semantic cache uses
   normalized token-frequency cosine similarity (`internal/cache/cache.go`),
   not an embedding-based cache. Do not describe it as "vector similarity"
   in any report generated from this harness.
-- **Guardrails.** Not enabled in either baseline cell (no measurable
-  overhead should be attributed to a feature that is off). Scenario S8
+- **Guardrails.** The forwarding cell disables stream buffering. The
+  production-default cell retains the default buffering behavior. Scenario S8
   (conformance) and a dedicated guardrail-overhead cell turn on
   `guardrails.rules` and both `stream_buffer: true` and `stream_buffer:
   false`, reported separately, because `stream_buffer: true` (the

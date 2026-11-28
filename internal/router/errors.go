@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"regexp"
@@ -13,6 +14,9 @@ import (
 
 	"github.com/omniswitch-dev/omniswitch/internal/provider"
 )
+
+// ErrFailoverTimeout indicates that the configured chat routing budget expired.
+var ErrFailoverTimeout = fmt.Errorf("route failover timeout exceeded: %w", context.DeadlineExceeded)
 
 // maxRetryAfterWait is the longest upstream Retry-After hint the router waits
 // for before it retries the same provider. A longer hint ends the retries
@@ -106,8 +110,9 @@ func allowsFallback(err error, codes []int) bool {
 // retryWait returns the delay before the next attempt against the same
 // provider and whether that attempt should happen. The route backoff is the
 // minimum; an upstream Retry-After hint can extend it up to
-// maxRetryAfterWait. A longer hint stops the retries for this provider.
-func retryWait(route Route, attempt int, err error) (time.Duration, bool) {
+// maxRetryAfterWait. A longer hint or insufficient time left in the route's
+// budget stops the retries for this provider.
+func retryWait(ctx context.Context, route Route, attempt int, err error) (time.Duration, bool) {
 	delay := retryBackoff(route, attempt)
 	var upstream *provider.UpstreamError
 	if errors.As(err, &upstream) && upstream.RetryAfter > 0 {
@@ -117,6 +122,9 @@ func retryWait(route Route, attempt int, err error) (time.Duration, bool) {
 		if upstream.RetryAfter > delay {
 			delay = upstream.RetryAfter
 		}
+	}
+	if deadline, hasDeadline := ctx.Deadline(); route.FailoverTimeout != "" && hasDeadline && delay >= time.Until(deadline) {
+		return 0, false
 	}
 	return delay, true
 }

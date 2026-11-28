@@ -110,19 +110,20 @@ func TestIsRetryable(t *testing.T) {
 }
 
 func TestRetryWait(t *testing.T) {
-	if delay, ok := retryWait(Route{RetryBackoff: "100ms"}, 0, errors.New("boom")); !ok || delay != 100*time.Millisecond {
+	ctx := context.Background()
+	if delay, ok := retryWait(ctx, Route{RetryBackoff: "100ms"}, 0, errors.New("boom")); !ok || delay != 100*time.Millisecond {
 		t.Fatalf("plain error: retryWait() = %v, %v; want 100ms, true", delay, ok)
 	}
 	hinted := &provider.UpstreamError{Op: "x", StatusCode: 429, RetryAfter: 2 * time.Second}
-	if delay, ok := retryWait(Route{RetryBackoff: "100ms"}, 0, hinted); !ok || delay != 2*time.Second {
+	if delay, ok := retryWait(ctx, Route{RetryBackoff: "100ms"}, 0, hinted); !ok || delay != 2*time.Second {
 		t.Fatalf("Retry-After 2s: retryWait() = %v, %v; want 2s, true", delay, ok)
 	}
 	short := &provider.UpstreamError{Op: "x", StatusCode: 429, RetryAfter: time.Millisecond}
-	if delay, ok := retryWait(Route{RetryBackoff: "100ms"}, 1, short); !ok || delay != 200*time.Millisecond {
+	if delay, ok := retryWait(ctx, Route{RetryBackoff: "100ms"}, 1, short); !ok || delay != 200*time.Millisecond {
 		t.Fatalf("short Retry-After: retryWait() = %v, %v; want the 200ms backoff, true", delay, ok)
 	}
 	long := &provider.UpstreamError{Op: "x", StatusCode: 429, RetryAfter: time.Minute}
-	if _, ok := retryWait(Route{RetryBackoff: "100ms"}, 0, fmt.Errorf("wrapped: %w", long)); ok {
+	if _, ok := retryWait(ctx, Route{RetryBackoff: "100ms"}, 0, fmt.Errorf("wrapped: %w", long)); ok {
 		t.Fatal("Retry-After 1m: retryWait() ok = true, want false so the next provider is tried")
 	}
 }

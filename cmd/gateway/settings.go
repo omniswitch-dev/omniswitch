@@ -490,6 +490,9 @@ func mergeRoute(base, override router.Route) router.Route {
 	if override.MaxRetries > 0 {
 		base.MaxRetries = override.MaxRetries
 	}
+	if override.FailoverTimeout != "" {
+		base.FailoverTimeout = override.FailoverTimeout
+	}
 	if override.Variants != nil {
 		base.Variants = override.Variants
 	}

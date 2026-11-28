@@ -31,6 +31,8 @@ func TestAuthorizationPolicyAppliesModelRulesToA2A(t *testing.T) {
 	}{
 		{"v1 denied", "/v1/chat/completions", `{"model":"gpt-4o"}`, "", false},
 		{"a2a metadata denied", "/a2a", a2aBody("gpt-4o"), "", false},
+		{"a2a v1 stream metadata denied", "/a2a", strings.Replace(a2aBody("gpt-4o"), "message/send", "SendStreamingMessage", 1), "", false},
+		{"a2a v1 stream header denied", "/a2a", `{"jsonrpc":"2.0","id":1,"method":"SendStreamingMessage","params":{"message":{"parts":[{"text":"hi"}]}}}`, "gpt-4o", false},
 		{"a2a header denied", "/a2a", `{"jsonrpc":"2.0","id":1,"method":"message/send","params":{}}`, "gpt-4o", false},
 		{"a2a metadata wins over header", "/a2a", a2aBody("gpt-4o-mini"), "gpt-4o", true},
 		{"a2a other model allowed", "/a2a", a2aBody("gpt-4o-mini"), "", true},

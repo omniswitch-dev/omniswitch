@@ -49,6 +49,7 @@ type Route struct {
 	RetryBackoffMode BackoffMode        `json:"retry_backoff_mode,omitempty" yaml:"retry_backoff_mode,omitempty"`
 	RetryCodes       []int              `json:"retry_codes,omitempty" yaml:"retry_codes,omitempty"`
 	Timeout          string             `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	FailoverTimeout  string             `json:"failover_timeout,omitempty" yaml:"failover_timeout,omitempty"`
 	ShadowProvider   string             `json:"shadow_provider,omitempty" yaml:"shadow_provider,omitempty"`
 	DefaultParams    map[string]any     `json:"default_params,omitempty" yaml:"default_params,omitempty"`
 	OverrideParams   map[string]any     `json:"override_params,omitempty" yaml:"override_params,omitempty"`
@@ -546,28 +547,28 @@ func (r *Router) Rerank(ctx context.Context, req provider.RerankRequest, provide
 // handling retries and fallbacks automatically.
 func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, providerHint string) (provider.ChatResponse, provider.ProviderMeta, error) {
 	route, hasRoute := r.routeFor(req.Model)
+	ctx, cancelFailover := withFailoverTimeout(ctx, route.FailoverTimeout)
+	defer cancelFailover()
 	targets, err := r.requestTargets(ctx, req, providerHint, route, hasRoute)
 	if err != nil {
 		return provider.ChatResponse{}, provider.ProviderMeta{}, err
+	}
+	attempts := 1
+	if hasRoute {
+		attempts += route.MaxRetries
 	}
 	var lastErr error
 	for _, target := range targets {
 		prov := target.provider
 		req.Model = target.model
-		admission, allowed := r.allowProvider(prov.Name())
-		if !allowed {
-			lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
-			traceSkippedProvider(ctx, prov.Name(), req.Model, 0, target.fallback, false, lastErr)
-			continue
-		}
-		maxRetries := route.MaxRetries + 1
-		if !hasRoute {
-			maxRetries = 1
-		}
-
 		var targetErr error
-		for attempt := 0; attempt < maxRetries; attempt++ {
-			if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
+		for attempt := 0; attempt < attempts; attempt++ {
+			if err := routingContextError(ctx); err != nil {
+				return provider.ChatResponse{}, provider.ProviderMeta{}, err
+			}
+			admission, allowed := r.allowProvider(prov.Name())
+			if !allowed {
+				lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
 				traceSkippedProvider(ctx, prov.Name(), req.Model, attempt, target.fallback, false, lastErr)
 				break
 			}
@@ -575,6 +576,10 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 			callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, attempt, target.fallback, false)
 			resp, meta, err := prov.ChatCompletion(callCtx, req)
 			cancel()
+			routingErr := routingContextError(ctx)
+			if routingErr != nil {
+				err = routingErr
+			}
 			if err == nil {
 				admission.Success()
 				r.recordLatency(prov.Name(), meta.Latency)
@@ -592,19 +597,16 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 			targetErr = err
 			meta.Retries = attempt
 
-			// The caller is gone: neither retries nor fallbacks can help.
-			if ctx.Err() != nil {
-				return provider.ChatResponse{}, meta, ctx.Err()
+			if routingErr != nil {
+				return provider.ChatResponse{}, meta, routingErr
 			}
 			// Evaluate fallback policy after retries against this provider.
 			if !isRetryable(err, route.RetryCodes) {
 				break
 			}
 
-			// End retries against this provider if its Retry-After hint
-			// exceeds the allowed wait.
-			if attempt < maxRetries-1 {
-				delay, ok := retryWait(route, attempt, err)
+			if attempt < attempts-1 {
+				delay, ok := retryWait(ctx, route, attempt, err)
 				if !ok {
 					break
 				}
@@ -626,7 +628,9 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 
 func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, providerHint string) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
 	route, hasRoute := r.routeFor(req.Model)
-	targets, err := r.requestTargets(ctx, req, providerHint, route, hasRoute)
+	routingCtx, cancelFailover := withFailoverTimeout(ctx, route.FailoverTimeout)
+	defer cancelFailover()
+	targets, err := r.requestTargets(routingCtx, req, providerHint, route, hasRoute)
 	if err != nil {
 		return nil, provider.ProviderMeta{}, err
 	}
@@ -640,31 +644,32 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 		prov := target.provider
 		streamer, nativeStream := prov.(provider.StreamProvider)
 		req.Model = target.model
-		admission, allowed := r.allowProvider(prov.Name())
-		if !allowed {
-			lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
-			traceSkippedProvider(ctx, prov.Name(), req.Model, 0, target.fallback, nativeStream, lastErr)
-			continue
-		}
-
 		var targetErr error
 		for attempt := 0; attempt < attempts; attempt++ {
-			if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
-				traceSkippedProvider(ctx, prov.Name(), req.Model, attempt, target.fallback, nativeStream, lastErr)
+			if err := routingContextError(routingCtx); err != nil {
+				return nil, provider.ProviderMeta{}, err
+			}
+			admission, allowed := r.allowProvider(prov.Name())
+			if !allowed {
+				lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
+				traceSkippedProvider(routingCtx, prov.Name(), req.Model, attempt, target.fallback, nativeStream, lastErr)
 				break
 			}
 			var chunks <-chan provider.ChatResponseChunk
 			var meta provider.ProviderMeta
 			var err error
 			if nativeStream {
-				chunks, meta, err = r.startStream(ctx, prov.Name(), streamer, req, timeout, attempt, target.fallback, admission)
+				chunks, meta, err = r.startStream(ctx, routingCtx, prov.Name(), streamer, req, timeout, attempt, target.fallback, admission)
 			} else {
 				// Buffered providers can also retry before emitting a chunk.
-				callCtx, cancel := withRouteTimeout(ctx, route.Timeout)
+				callCtx, cancel := withRouteTimeout(routingCtx, route.Timeout)
 				callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, attempt, target.fallback, false)
 				var resp provider.ChatResponse
 				resp, meta, err = prov.ChatCompletion(callCtx, req)
 				cancel()
+				if routingErr := routingContextError(routingCtx); routingErr != nil {
+					err = routingErr
+				}
 				if err == nil {
 					if meta.Model == "" {
 						meta.Model = req.Model
@@ -683,21 +688,21 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 				}
 				return chunks, meta, nil
 			}
-			r.recordAttemptFailure(ctx, admission, err)
+			r.recordAttemptFailure(routingCtx, admission, err)
 			lastErr = err
 			targetErr = err
-			if ctx.Err() != nil {
-				return nil, meta, ctx.Err()
+			if routingErr := routingContextError(routingCtx); routingErr != nil {
+				return nil, meta, routingErr
 			}
 			if !isRetryable(err, route.RetryCodes) {
 				break
 			}
 			if attempt < attempts-1 {
-				delay, ok := retryWait(route, attempt, err)
+				delay, ok := retryWait(routingCtx, route, attempt, err)
 				if !ok {
 					break
 				}
-				if err := waitForRetry(ctx, delay); err != nil {
+				if err := waitForRetry(routingCtx, delay); err != nil {
 					return nil, meta, err
 				}
 			}
@@ -733,8 +738,15 @@ const finalChunkGrace = time.Second
 // or with a terminal chunk whose Err field is set, and the attempt's context
 // is cancelled when the relay finishes so no timer or upstream body is left
 // running.
-func (r *Router) startStream(ctx context.Context, providerName string, streamer provider.StreamProvider, req provider.ChatRequest, timeout time.Duration, attempt int, fallback bool, admission Admission) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
+func (r *Router) startStream(ctx, routingCtx context.Context, providerName string, streamer provider.StreamProvider, req provider.ChatRequest, timeout time.Duration, attempt int, fallback bool, admission Admission) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
 	attemptCtx, cancel := context.WithCancel(ctx)
+	// The routing deadline applies until a provider produces the first chunk.
+	// The caller's context remains the parent of the accepted stream.
+	var stopFailover func() bool
+	if routingCtx.Done() != ctx.Done() {
+		stopFailover = context.AfterFunc(routingCtx, cancel)
+		defer stopFailover()
+	}
 	var timedOut atomic.Bool
 	var firstByte *time.Timer
 	if timeout > 0 {
@@ -755,7 +767,9 @@ func (r *Router) startStream(ctx context.Context, providerName string, streamer 
 	fail := func(span providerCallSpan, meta provider.ProviderMeta, err error) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
 		stopFirstByte()
 		cancel()
-		if timedOut.Load() && ctx.Err() == nil {
+		if routingErr := routingContextError(routingCtx); routingErr != nil {
+			err = routingErr
+		} else if timedOut.Load() {
 			err = timeoutErr(providerName)
 		}
 		if meta.Error == "" {
@@ -799,6 +813,13 @@ func (r *Router) startStream(ctx context.Context, providerName string, streamer 
 		// attempt context is already cancelled, so the stream is unusable.
 		go drainChunks(source)
 		return fail(span, meta, timeoutErr(providerName))
+	}
+	if stopFailover != nil {
+		stopFailover()
+		if context.Cause(routingCtx) == ErrFailoverTimeout {
+			go drainChunks(source)
+			return fail(span, meta, ErrFailoverTimeout)
+		}
 	}
 	if first.Err != nil && len(first.Choices) == 0 {
 		// The upstream failed before producing output; nothing was sent to
@@ -1040,19 +1061,6 @@ func (r *Router) allowProvider(providerName string) (Admission, bool) {
 	return breaker.Acquire(providerName)
 }
 
-// reacquire asks the breaker again before a retry against the same
-// provider: the previous attempt's failure may have opened the circuit (or
-// ended the half-open probe), and then the retry must not go ahead.
-func (r *Router) reacquire(providerName string, admission *Admission, lastErr *error) bool {
-	next, ok := r.allowProvider(providerName)
-	if !ok {
-		*lastErr = fmt.Errorf("provider %q circuit is open", providerName)
-		return false
-	}
-	*admission = next
-	return true
-}
-
 // recordAttemptFailure reports a failed provider call to the circuit
 // breaker. A failure caused by the caller (a cancelled request or an expired
 // parent deadline) says nothing about the provider's health, and counting it
@@ -1288,6 +1296,21 @@ func withRouteTimeout(ctx context.Context, timeout string) (context.Context, con
 	return context.WithTimeout(ctx, duration)
 }
 
+func withFailoverTimeout(ctx context.Context, timeout string) (context.Context, context.CancelFunc) {
+	if duration := routeTimeout(timeout); duration > 0 {
+		return context.WithTimeoutCause(ctx, duration, ErrFailoverTimeout)
+	}
+	return ctx, func() {}
+}
+
+func routingContextError(ctx context.Context) error {
+	err := ctx.Err()
+	if err != nil && context.Cause(ctx) == ErrFailoverTimeout {
+		return ErrFailoverTimeout
+	}
+	return err
+}
+
 // routeTimeout parses a route timeout; zero means no timeout.
 func routeTimeout(timeout string) time.Duration {
 	duration, err := time.ParseDuration(strings.TrimSpace(timeout))
@@ -1302,7 +1325,7 @@ func waitForRetry(ctx context.Context, delay time.Duration) error {
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return routingContextError(ctx)
 	case <-timer.C:
 		return nil
 	}

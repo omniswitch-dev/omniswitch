@@ -187,6 +187,7 @@ func routeSummaries(routes map[string]router.Route) []map[string]any {
 			"retry_backoff_mode": route.RetryBackoffMode,
 			"retry_codes":        append([]int(nil), route.RetryCodes...),
 			"timeout":            route.Timeout,
+			"failover_timeout":   route.FailoverTimeout,
 			"shadow_provider":    route.ShadowProvider,
 			"default_params":     cloneAnyMap(route.DefaultParams),
 			"override_params":    cloneAnyMap(route.OverrideParams),

@@ -15,6 +15,8 @@ import (
 // stacks. It reuses the gateway's normal auth, budget, guardrail, routing, and
 // logging posture.
 func (h *Handler) Rerank(w http.ResponseWriter, r *http.Request) {
+	r, span := startInferenceSpan(r, "/v1/rerank")
+	defer span.End()
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
 		return

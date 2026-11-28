@@ -17,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	oteltrace "go.opentelemetry.io/otel/trace"
@@ -249,22 +248,16 @@ func persistContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // ChatCompletions handles POST /v1/chat/completions.
 func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
-	h.chatCompletions(w, r, time.Now())
+	started := time.Now()
+	r, span := startInferenceSpan(r, "/v1/chat/completions")
+	defer span.End()
+	h.chatCompletions(w, r, started)
 }
 
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request, started time.Time) {
 	r, cfg := h.withSettings(r)
-	ctx, span := otel.Tracer("sentinel/gateway").Start(
-		r.Context(),
-		"POST /v1/chat/completions",
-		oteltrace.WithSpanKind(oteltrace.SpanKindServer),
-		oteltrace.WithAttributes(
-			attribute.String("http.request.method", r.Method),
-			attribute.String("http.route", "/v1/chat/completions"),
-		),
-	)
-	defer span.End()
-	r = r.WithContext(ctx)
+	ctx := r.Context()
+	span := oteltrace.SpanFromContext(ctx)
 
 	if r.Method != http.MethodPost {
 		span.SetStatus(codes.Error, "method not allowed")

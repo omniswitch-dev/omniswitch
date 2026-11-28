@@ -18,6 +18,8 @@ import (
 // isolation, logging, and routing are identical.
 func (h *Handler) Responses(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
+	r, span := startInferenceSpan(r, "/v1/responses")
+	defer span.End()
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
 		return
@@ -124,6 +126,8 @@ func responsesStatus(finishReason string) (status, incompleteReason string) {
 // shape while using the same provider-neutral OmniSwitch request pipeline.
 func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
+	r, span := startInferenceSpan(r, "/v1/messages")
+	defer span.End()
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
 		return
@@ -466,7 +470,7 @@ func (h *Handler) executeCompatibleChat(r *http.Request, request provider.ChatRe
 	clone.Body = io.NopCloser(bytes.NewReader(body))
 	clone.ContentLength = int64(len(body))
 	recorder := &bufferedResponseWriter{header: make(http.Header)}
-	h.ChatCompletions(recorder, clone)
+	h.chatCompletions(recorder, clone, time.Now())
 	if recorder.status == 0 {
 		recorder.status = http.StatusOK
 	}

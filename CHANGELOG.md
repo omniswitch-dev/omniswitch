@@ -12,6 +12,21 @@ The format is based on Keep a Changelog, and this project follows semantic versi
   client-facing alias. Explicit targets work with provider allowlists, circuit
   breakers, and streaming failover before the first upstream chunk. Budget
   estimates for chat, embeddings, and rerank include known backup prices.
+- Set `failover_timeout` to bound all chat provider attempts and retry delays.
+  On streamed requests it bounds the wait for the first upstream chunk.
+- Budget reservations include the prices of permitted model variants and their
+  fallback providers when those prices are known. Final charges use actual usage.
+
+### Streaming, discovery, and tracing
+
+- Bedrock uses `ConverseStream` for streaming-enabled models. The gateway needs
+  `bedrock:InvokeModelWithResponseStream` to call this API.
+- Federated MCP tool discovery queries up to eight targets concurrently and
+  keeps the configured tool order. Each target's timeout covers all its pages.
+- A2A supports the v1 `SendStreamingMessage` method for text requests and sends
+  task, artifact, and terminal status events.
+- Inference endpoints continue inbound W3C trace context and report their own
+  HTTP route in OpenTelemetry.
 
 ### Provider access for workload keys
 

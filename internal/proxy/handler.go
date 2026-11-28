@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/omniswitch-dev/omniswitch/internal/adapter/mcp"
@@ -30,6 +31,8 @@ const (
 	maxBufferedResponseBytes = 16 << 20
 	// maxListPages caps tools/list pagination per target.
 	maxListPages = 20
+	// maxParallelListTargets bounds upstream discovery fan-out per request.
+	maxParallelListTargets = 8
 	// auditTimeout bounds one audit insert, which runs detached from the
 	// request's cancellation.
 	auditTimeout = 5 * time.Second
@@ -506,13 +509,26 @@ func (h *Handler) handleToolList(w http.ResponseWriter, r *http.Request, rpcReq 
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	tools := make([]map[string]json.RawMessage, 0)
-	for _, key := range h.targetOrder {
+	type listResult struct {
+		synthetic []map[string]json.RawMessage
+		upstream  []map[string]json.RawMessage
+		err       error
+	}
+	results := make([]listResult, len(h.targetOrder))
+	ctx := r.Context()
+	var lookups sync.WaitGroup
+	slots := make(chan struct{}, maxParallelListTargets)
+schedule:
+	for index, key := range h.targetOrder {
+		if ctx.Err() != nil {
+			break
+		}
 		tgt := h.targets[key]
+		result := &results[index]
 		// Synthetic OpenAPI tools need no upstream tools/list round-trip.
 		for _, synthetic := range tgt.openAPITools {
 			listRequest := h.listRequest(r, tgt, synthetic.Name)
-			decision, err := tgt.engine.Evaluate(r.Context(), listRequest)
+			decision, err := tgt.engine.Evaluate(ctx, listRequest)
 			h.audit(r, rpcReq.Method, listRequest, decision)
 			if err != nil || !decision.Allowed {
 				continue
@@ -527,23 +543,42 @@ func (h *Handler) handleToolList(w http.ResponseWriter, r *http.Request, rpcReq 
 			}
 			// Same prefix as upstream tools; targetForTool folds case.
 			entry["name"], _ = json.Marshal(tgt.name + "__" + synthetic.Name)
-			tools = append(tools, entry)
+			result.synthetic = append(result.synthetic, entry)
 		}
 		listRequest := h.listRequest(r, tgt, tgt.name)
-		decision, err := tgt.engine.Evaluate(r.Context(), listRequest)
+		decision, err := tgt.engine.Evaluate(ctx, listRequest)
 		h.audit(r, rpcReq.Method, listRequest, decision)
 		if err != nil || !decision.Allowed {
 			continue
 		}
-		upstreamTools, err := h.listTargetTools(r, tgt, rpcReq, key == h.defaultName)
-		if r.Context().Err() != nil {
-			return
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			break schedule
 		}
-		if err != nil {
-			log.Printf("mcp tools/list: target %q failed: %v", tgt.name, err)
+		lookups.Go(func() {
+			defer func() { <-slots }()
+			if ctx.Err() == nil {
+				result.upstream, result.err = h.listTargetTools(r, tgt, rpcReq, key == h.defaultName)
+			}
+		})
+	}
+	lookups.Wait()
+	if ctx.Err() != nil {
+		return
+	}
+
+	// Keep configured target and upstream page order even when lookups finish
+	// out of order. Evaluate and audit the discovered tools on this goroutine.
+	tools := make([]map[string]json.RawMessage, 0)
+	for index, result := range results {
+		tgt := h.targets[h.targetOrder[index]]
+		tools = append(tools, result.synthetic...)
+		if result.err != nil {
+			log.Printf("mcp tools/list: target %q failed: %v", tgt.name, result.err)
 		}
-		for _, tool := range upstreamTools {
-			if r.Context().Err() != nil {
+		for _, tool := range result.upstream {
+			if ctx.Err() != nil {
 				return
 			}
 			var name string
@@ -551,9 +586,9 @@ func (h *Handler) handleToolList(w http.ResponseWriter, r *http.Request, rpcReq 
 				continue
 			}
 			item := h.listRequest(r, tgt, name)
-			decision, err := tgt.engine.Evaluate(r.Context(), item)
+			decision, err := tgt.engine.Evaluate(ctx, item)
 			if err != nil || !decision.Allowed {
-				if r.Context().Err() != nil {
+				if ctx.Err() != nil {
 					return
 				}
 				h.audit(r, rpcReq.Method, item, decision)
@@ -580,6 +615,8 @@ func (h *Handler) listRequest(r *http.Request, tgt *target, toolName string) mod
 // listTargetTools collects every page of an upstream tools/list. The client's
 // Mcp-Session-Id belongs to the default target and is only sent there.
 func (h *Handler) listTargetTools(r *http.Request, tgt *target, rpcReq mcp.Request, isDefault bool) ([]map[string]json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), tgt.callTimeout())
+	defer cancel()
 	id := rpcReq.ID
 	if len(id) == 0 || string(id) == "null" {
 		id = json.RawMessage(`"omniswitch-tools-list"`)
@@ -598,7 +635,7 @@ func (h *Handler) listTargetTools(r *http.Request, tgt *target, rpcReq mcp.Reque
 		if cursor != "" {
 			params["cursor"], _ = json.Marshal(cursor)
 		}
-		injectMetaFields(r.Context(), params)
+		injectMetaFields(ctx, params)
 		encodedParams, _ := json.Marshal(params)
 		body, _ := json.Marshal(map[string]json.RawMessage{
 			"jsonrpc": json.RawMessage(`"2.0"`),
@@ -606,7 +643,7 @@ func (h *Handler) listTargetTools(r *http.Request, tgt *target, rpcReq mcp.Reque
 			"method":  json.RawMessage(`"tools/list"`),
 			"params":  encodedParams,
 		})
-		message, err := h.callTarget(r.Context(), tgt, body, id, r.Header, isDefault)
+		message, err := h.callTarget(ctx, tgt, body, id, r.Header, isDefault)
 		if err != nil {
 			return tools, err
 		}
@@ -794,8 +831,6 @@ func (h *Handler) callTarget(ctx context.Context, tgt *target, body []byte, id j
 	if tgt.stdio != nil {
 		return tgt.stdio.Call(ctx, body, "")
 	}
-	ctx, cancel := context.WithTimeout(ctx, tgt.callTimeout())
-	defer cancel()
 	response, err := h.targetRequest(ctx, tgt, body, incoming, mcp.Request{Method: "tools/list", HasID: true}, forwardSession)
 	if err != nil {
 		return nil, err

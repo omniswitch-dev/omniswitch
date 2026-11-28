@@ -600,6 +600,11 @@ func Validate(cfg Config) error {
 				return fmt.Errorf("route %q timeout must be a positive duration", model)
 			}
 		}
+		if route.FailoverTimeout != "" {
+			if duration, err := time.ParseDuration(route.FailoverTimeout); err != nil || duration <= 0 {
+				return fmt.Errorf("route %q failover_timeout must be a positive duration", model)
+			}
+		}
 		if route.RetryBackoff != "" {
 			if duration, err := time.ParseDuration(route.RetryBackoff); err != nil || duration <= 0 {
 				return fmt.Errorf("route %q retry_backoff must be a positive duration", model)

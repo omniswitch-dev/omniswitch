@@ -149,6 +149,7 @@ routes:
     retry_codes: [429, 500, 502, 503, 504]
     fallback_codes: [429, 500, 502, 503, 504]
     timeout: 30s
+    failover_timeout: 45s
     default_params:
       temperature: 0.2
     override_params:
@@ -187,6 +188,12 @@ Retries, fallbacks and timeouts:
 - `timeout` limits one attempt. For a streaming request it limits the time
   to the first chunk, and after that it is an idle timeout between chunks,
   so a long generation is not cut off.
+- `failover_timeout` sets an optional total time budget for a chat routing
+  run, including provider attempts, retry delays, and fallbacks. If a retry
+  delay would consume the remaining budget, the router moves to the next
+  eligible fallback when policy allows. Expiring the budget returns HTTP
+  504 before any chunks are sent. For streams, the budget ends with the first
+  upstream chunk. The per-attempt idle timeout still applies after that.
 - The circuit breaker counts 5xx responses, 408, 429, timeouts and network
   errors. Other 4xx responses and client disconnects do not open it. After
   `circuit_breaker_failures` consecutive failures, the provider's circuit
@@ -325,6 +332,11 @@ provider named `bedrock` in `AWS_REGION` (then `AWS_DEFAULT_REGION`, then
 (comma-separated model or inference-profile IDs; defaults come from the model
 catalog), and `OMNISWITCH_BEDROCK_GUARDRAIL_ID` /
 `OMNISWITCH_BEDROCK_GUARDRAIL_VERSION`.
+
+Streaming chat requests use Bedrock `ConverseStream` so text and tool call
+arguments arrive as the model generates them. Choose a model with streaming
+support and grant the provider credentials `bedrock:InvokeModelWithResponseStream`.
+Non-streaming requests use `Converse` and require `bedrock:InvokeModel`.
 
 ### Claude sampling parameters
 
@@ -735,7 +747,9 @@ unavailable webhook as a guardrail trigger, while `true` ignores its failure.
 The legacy `upstream` is a default HTTP MCP upstream. `targets` adds federated
 HTTP MCP servers. `tools/list` applies the target policy to each listed tool
 using the upstream tool name and `action.name == "list"`. It combines the
-allowed tools under stable `target__tool` names. `tools/call` dispatches the
+allowed tools under stable `target__tool` names. Discovery queries up to eight
+targets concurrently and lists results in configured target order. It returns
+the tools it found even when a target fails or times out. `tools/call` dispatches the
 prefixed tool to the matching upstream with the target's policy and configured headers. HTTP
 responses with `text/event-stream` are streamed through without gateway
 buffering, so streamable HTTP and SSE-capable MCP servers work through the same
@@ -761,7 +775,7 @@ gets HTTP 202.
 
 | Field | Targets | Effect |
 |---|---|---|
-| `timeout` | All | Limits one call. The default is `2m`. For an HTTP target, it limits the wait for the response headers, including the token exchange, so a long event stream is not cut. `tools/list` federation and OpenAPI tool calls are limited as a whole. For a stdio target, it limits each request. |
+| `timeout` | All | Limits one call. The default is `2m`. For an HTTP target, it limits the wait for the response headers, including the token exchange, so a long event stream is not cut. For `tools/list`, it covers all pages from that target. An OpenAPI tool call is limited as a whole. For other stdio calls, it limits each request. |
 | `metadata` | All | Operator-trusted policy attributes. `resource_type` replaces the type that OmniSwitch infers from the tool. `environment` comes before the environments inferred from tool arguments, but `production` from any source always wins. CEL rules read them as `resource.type`, `resource.environment` and `metadata`. Keys that start with `mcp.` are reserved. |
 | `token_exchange` | HTTP targets without `openapi_spec` | Exchanges the OIDC caller's bearer token for a token issued for this target (RFC 8693, `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`) before each call. |
 

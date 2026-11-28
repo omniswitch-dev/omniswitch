@@ -369,14 +369,14 @@ claims:
 - capability: a2a-tasks
   gateway: omniswitch
   status: partial
-  detail: 'SendMessage / SendMessageStream, GetTask, CancelTask implemented (JSON-RPC methods and REST
-    aliases). SendMessageStream is single-shot SSE (status and artifact frames for one completed response, no
-    token streaming or resubscribe). Tasks are in memory (10,000 max, 1,000 per API key and workspace, 1h TTL),
-    visible only to the API key and workspace that created them, and not shared across replicas. Agent card
-    advertises pushNotifications: false, so push-notification task updates are not supported.'
-  source_url: internal/gateway/a2a_tasks.go
-  verified_on: '2026-10-18'
-  version: v0.2.0-beta (commit cd48291)
+  detail: SendStreamingMessage uses A2A v1 SSE result arms for the initial task, complete artifact,
+    and terminal status. Legacy SendMessage and SendMessageStream formats, GetTask, and CancelTask are
+    supported. Tasks are kept in memory for 1h (10,000 total, 1,000 per API key and workspace)
+    and visible only to the caller that created them. No token streaming, task subscription, push
+    notifications, or shared task state across replicas.
+  source_url: internal/gateway/a2a.go
+  verified_on: '2026-11-28'
+  version: v0.2.0-beta (unreleased source)
 - capability: prompt-management
   gateway: omniswitch
   status: partial

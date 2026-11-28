@@ -13,6 +13,8 @@ import (
 // Embeddings serves OpenAI-compatible /v1/embeddings for native OpenAI and
 // OpenAI-compatible custom providers.
 func (h *Handler) Embeddings(w http.ResponseWriter, r *http.Request) {
+	r, span := startInferenceSpan(r, "/v1/embeddings")
+	defer span.End()
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
 		return

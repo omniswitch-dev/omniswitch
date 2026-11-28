@@ -151,6 +151,14 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
 go run ./cmd/sse-probe -url http://localhost:8080/v1/chat/completions -n 1
 ```
 
+The probe emits one JSON record per request. `ttfb_ms` measures time to the
+first SSE data event, and `ttft_ms` measures time to the first non-empty text
+output. `chunks` and `inter_chunk_ms` cover data events excluding heartbeats
+and the terminal marker. Use `-shape anthropic` with a Messages endpoint.
+An HTTP or stream error, missing terminal event, or missing text produces an
+`error` field and a nonzero exit status. The record retains measurements
+collected before a stream failed.
+
 Or via Docker (mock + OmniSwitch only today; see "Status / TODO"):
 
 ```
@@ -260,7 +268,7 @@ bench/
   docker-compose.yml    local wiring (mock-upstream + omniswitch today; see Status/TODO)
   results/<run-id>/     NOT YET POPULATED FOR REAL -- run-cell.sh writes here:
     manifest.json         host/kernel/docker/image-digest/plan-hash facts
-    <gateway>/<scenario>/ run.log, summary.json (k6) or *.jsonl (sse-probe), cgroup.csv, mock_stats.json
+    <gateway>/<cell>/<scenario>/ run.log, summary.json (k6) or *.jsonl (sse-probe), cgroup.csv, mock_stats.json
     EXCLUDED.md, DEVIATIONS.md   (created only when a block is actually dropped or deviates)
 ```
 

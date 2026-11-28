@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,6 +18,33 @@ import (
 	"github.com/omniswitch-dev/omniswitch/internal/router"
 	"github.com/omniswitch-dev/omniswitch/internal/store"
 )
+
+type failoverTimeoutProvider struct{ gatewayProvider }
+
+func (failoverTimeoutProvider) ChatCompletion(ctx context.Context, _ provider.ChatRequest) (provider.ChatResponse, provider.ProviderMeta, error) {
+	<-ctx.Done()
+	return provider.ChatResponse{}, provider.ProviderMeta{}, ctx.Err()
+}
+
+func TestChatFailoverTimeoutReturns504BeforeStreaming(t *testing.T) {
+	registry := provider.NewRegistry()
+	registry.Register(failoverTimeoutProvider{gatewayProvider{name: "primary", model: "m"}})
+	rt := router.New(registry)
+	rt.SetRoute("m", router.Route{Provider: "primary", FailoverTimeout: "10ms"})
+	h := New(registry, rt, newGatewayTestStore(t), nil)
+
+	for _, stream := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		body := fmt.Sprintf(`{"model":"m","stream":%t,"messages":[{"role":"user","content":"hello"}]}`, stream)
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		h.ChatCompletions(rec, req)
+		cancel()
+		if rec.Code != http.StatusGatewayTimeout || !strings.Contains(rec.Body.String(), `"code":"failover_timeout"`) {
+			t.Fatalf("stream=%t: response = %d %s, want 504 failover_timeout", stream, rec.Code, rec.Body)
+		}
+	}
+}
 
 func TestProviderAllowlistAcrossInference(t *testing.T) {
 	st := newGatewayTestStore(t)

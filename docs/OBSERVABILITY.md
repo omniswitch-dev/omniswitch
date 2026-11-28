@@ -5,8 +5,13 @@ two standard egress paths for external observability platforms.
 
 ## OpenTelemetry (traces)
 
-Every request creates an OTel span enriched with LLM attributes (model,
-provider, tokens, cache hits, decisions). Export via OTLP/HTTP:
+Chat Completions, Responses, Messages, Embeddings, Rerank, Moderations,
+and A2A create OpenTelemetry server spans labeled with the public endpoint.
+Send [W3C Trace Context](https://www.w3.org/TR/trace-context/) headers
+(`traceparent` and optional `tracestate`) to connect an inference request to
+its caller's trace. Chat-based inference attaches provider calls as child
+spans and records LLM details such as model, usage, and cache decisions.
+Export via OTLP/HTTP:
 
 ```yaml
 observability:

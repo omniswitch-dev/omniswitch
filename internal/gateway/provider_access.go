@@ -39,6 +39,16 @@ func writeProviderError(w http.ResponseWriter, prefix string, err error) {
 		})
 		return
 	}
+	if errors.Is(err, router.ErrFailoverTimeout) {
+		writeJSON(w, http.StatusGatewayTimeout, map[string]any{
+			"error": map[string]string{
+				"message": router.ErrFailoverTimeout.Error(),
+				"type":    "server_error",
+				"code":    "failover_timeout",
+			},
+		})
+		return
+	}
 	writeError(w, http.StatusBadGateway, prefix+err.Error())
 }
 

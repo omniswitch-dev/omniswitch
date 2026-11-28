@@ -94,12 +94,19 @@ const pricedChatBody = `{"model":"gpt-4o-mini","max_tokens":1000,"messages":[{"r
 func TestBudgetPricesProviderAccounts(t *testing.T) {
 	const alias = "@openai-account"
 	const model = "gpt-4o-mini"
+	const logicalModel = "logical-chat"
 	usage := provider.Usage{PromptTokens: 10, CompletionTokens: 1000, TotalTokens: 1010}
 	baseCost := provider.EstimateCost("openai", model, usage)
 	if baseCost <= 0 {
 		t.Fatal("test requires a positive catalog price")
 	}
 	legacyRoute := router.Route{Provider: "unpriced", Fallbacks: []string{alias}}
+	pricedVariant := router.Variant{Provider: alias, Model: alias + "/" + model, Weight: 1}
+	variantRoute := router.Route{Provider: "unpriced", Variants: []router.Variant{pricedVariant}}
+	variantWithFallback := router.Route{
+		Provider: "unpriced", Fallbacks: []string{alias},
+		Variants: []router.Variant{{Provider: "unpriced", Model: model, Weight: 1, Condition: `prompt.contains("hello")`}},
+	}
 	tests := []struct {
 		name             string
 		model            string
@@ -114,6 +121,11 @@ func TestBudgetPricesProviderAccounts(t *testing.T) {
 		{name: "legacy fallback account", model: model, route: legacyRoute, wantStatus: http.StatusPaymentRequired},
 		{name: "prohibited fallback account", model: model, route: legacyRoute, allowedProviders: []string{"unpriced"}, wantStatus: http.StatusOK},
 		{name: "direct route skips fallback account", model: model, route: router.Route{Strategy: router.StrategyDirect, Provider: "unpriced", Fallbacks: []string{alias}}, wantStatus: http.StatusOK},
+		{name: "variant model account", model: logicalModel, route: router.Route{Strategy: router.StrategyDirect, Variants: []router.Variant{pricedVariant}}, wantStatus: http.StatusPaymentRequired},
+		{name: "fallback account inherits conditional variant model", model: logicalModel, route: variantWithFallback, wantStatus: http.StatusPaymentRequired},
+		{name: "primary account inherits unregistered variant model", model: logicalModel, route: router.Route{Provider: alias, Variants: []router.Variant{{Provider: "missing", Model: model, Weight: 1}}}, wantStatus: http.StatusPaymentRequired},
+		{name: "prohibited variant account", model: logicalModel, route: variantRoute, allowedProviders: []string{"unpriced"}, wantStatus: http.StatusOK},
+		{name: "explicit account bypasses variants", model: logicalModel, hint: "unpriced", route: variantRoute, wantStatus: http.StatusOK},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -121,13 +133,14 @@ func TestBudgetPricesProviderAccounts(t *testing.T) {
 			const key = "sk-account-budget"
 			insertBudgetKey(t, st, key, store.APIKey{BudgetUSD: baseCost / 2, AllowedProviders: tt.allowedProviders})
 			var accountCalls atomic.Int64
+			var unpricedCalls int
 			registry := provider.NewRegistry()
 			registry.Register(provider.NewAlias(alias, pricedProvider{calls: &accountCalls, usage: usage}))
 			if tt.route.Provider == "unpriced" {
-				registry.Register(gatewayProvider{name: "unpriced", model: "unpriced-model"})
+				registry.Register(gatewayProvider{name: "unpriced", model: "unpriced-model", calls: &unpricedCalls})
 			}
 			rt := router.New(registry)
-			if tt.route.Provider != "" {
+			if tt.route.Provider != "" || len(tt.route.Variants) > 0 {
 				rt.SetRoute(tt.model, tt.route)
 			}
 			handler := New(registry, rt, st, nil)
@@ -145,6 +158,9 @@ func TestBudgetPricesProviderAccounts(t *testing.T) {
 			}
 			if calls := accountCalls.Load(); calls != 0 {
 				t.Fatalf("account calls = %d, want none", calls)
+			}
+			if rec.Code == http.StatusPaymentRequired && unpricedCalls != 0 {
+				t.Fatalf("unpriced provider calls = %d, want none after budget denial", unpricedCalls)
 			}
 		})
 	}

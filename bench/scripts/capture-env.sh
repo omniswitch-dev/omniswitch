@@ -14,7 +14,7 @@ DOCKER_VERSION="$(docker version --format '{{.Server.Version}}' 2>/dev/null || e
 KERNEL="$(uname -r 2>/dev/null || echo unknown)"
 UNAME_A="$(uname -a 2>/dev/null || echo unknown)"
 GO_VERSION="$(go version 2>/dev/null || echo unknown)"
-CPU_MODEL="$(lscpu 2>/dev/null | awk -F: '/Model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')"
+CPU_MODEL="$( (LC_ALL=C lscpu 2>/dev/null || true) | awk -F: '/^Model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')"
 CPU_MODEL="${CPU_MODEL:-unknown}"
 GOVERNOR="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)"
 

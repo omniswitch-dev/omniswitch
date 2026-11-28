@@ -271,8 +271,9 @@ func (h *Handler) priceEstimate(ctx context.Context, activeRouter *router.Router
 	return budgetAmount{Cost: cost, Tokens: int64(input + output)}
 }
 
-// estimateRouteCost prices the most expensive permitted primary or fallback
-// configured directly on the route. Usage accounting settles the reservation.
+// estimateRouteCost prices the most expensive permitted model a route can use.
+// The reservation precedes guardrail redaction and variant selection, so a
+// variant's condition can become eligible before the router makes its choice.
 func (h *Handler) estimateRouteCost(identity Identity, activeRouter *router.Router, model string, usage provider.Usage) float64 {
 	route, ok := activeRouter.RouteFor(model)
 	if !ok {
@@ -285,12 +286,36 @@ func (h *Handler) estimateRouteCost(identity Identity, activeRouter *router.Rout
 		}
 		return provider.EstimateCost(budgetPricingProvider(backend), targetModel, usage)
 	}
-	cost := quote(route.Provider, model)
-	if route.Strategy == router.StrategyDirect {
+	quoteChain := func(primary, targetModel string) float64 {
+		cost := quote(primary, targetModel)
+		if route.Strategy != router.StrategyDirect {
+			for _, name := range route.Fallbacks {
+				cost = max(cost, quote(name, targetModel))
+			}
+		}
 		return cost
 	}
-	for _, name := range route.Fallbacks {
-		cost = max(cost, quote(name, model))
+
+	cost := quoteChain(route.Provider, model)
+	for _, variant := range route.Variants {
+		if variant.Weight <= 0 || variant.Provider != "" && !identity.AllowsProvider(variant.Provider) {
+			continue
+		}
+		targetModel := variant.Model
+		if targetModel == "" {
+			targetModel = model
+		}
+		primary := variant.Provider
+		if _, err := h.registry.Get(primary); err != nil {
+			// If the variant account isn't registered, the router tries the
+			// configured primary with the variant's model.
+			primary = route.Provider
+		}
+		// Legacy fallbacks inherit the selected variant's model.
+		cost = max(cost, quoteChain(primary, targetModel))
+	}
+	if route.Strategy == router.StrategyDirect {
+		return cost
 	}
 	for _, target := range route.FallbackTargets {
 		cost = max(cost, quote(target.Provider, target.Model))

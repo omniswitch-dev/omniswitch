@@ -159,37 +159,32 @@ type bedrockConverseResponse struct {
 	Output struct {
 		Message bedrockMessage `json:"message"`
 	} `json:"output"`
-	StopReason string `json:"stopReason"`
-	Usage      struct {
-		InputTokens  int `json:"inputTokens"`
-		OutputTokens int `json:"outputTokens"`
-		TotalTokens  int `json:"totalTokens"`
-	} `json:"usage"`
-	Metrics struct {
+	StopReason string            `json:"stopReason"`
+	Usage      bedrockTokenUsage `json:"usage"`
+	Metrics    struct {
 		LatencyMs int `json:"latencyMs"`
 	} `json:"metrics"`
+}
+
+type bedrockTokenUsage struct {
+	InputTokens  int `json:"inputTokens"`
+	OutputTokens int `json:"outputTokens"`
+	TotalTokens  int `json:"totalTokens"`
+}
+
+func (u bedrockTokenUsage) usage() Usage {
+	total := u.TotalTokens
+	if total == 0 {
+		total = u.InputTokens + u.OutputTokens
+	}
+	return Usage{PromptTokens: u.InputTokens, CompletionTokens: u.OutputTokens, TotalTokens: total}
 }
 
 func (b *Bedrock) ChatCompletion(ctx context.Context, req ChatRequest) (ChatResponse, ProviderMeta, error) {
 	start := time.Now()
 	meta := ProviderMeta{Provider: b.name, ProviderType: "bedrock", Model: req.Model, Timestamp: start}
-	bedrockReq, err := b.toConverseRequest(req)
+	httpReq, err := b.newConverseRequest(ctx, req, false)
 	if err != nil {
-		meta.Error = err.Error()
-		return ChatResponse{}, meta, err
-	}
-	body, err := json.Marshal(bedrockReq)
-	if err != nil {
-		meta.Error = err.Error()
-		return ChatResponse{}, meta, err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, b.converseURL(req.Model), bytes.NewReader(body))
-	if err != nil {
-		meta.Error = err.Error()
-		return ChatResponse{}, meta, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if err := b.sign(httpReq, body, time.Now().UTC()); err != nil {
 		meta.Error = err.Error()
 		return ChatResponse{}, meta, err
 	}
@@ -223,11 +218,7 @@ func (b *Bedrock) ChatCompletion(ctx context.Context, req ChatRequest) (ChatResp
 	if len(toolCalls) > 0 {
 		finishReason = "tool_calls"
 	}
-	total := bedrockResp.Usage.TotalTokens
-	if total == 0 {
-		total = bedrockResp.Usage.InputTokens + bedrockResp.Usage.OutputTokens
-	}
-	usage := Usage{PromptTokens: bedrockResp.Usage.InputTokens, CompletionTokens: bedrockResp.Usage.OutputTokens, TotalTokens: total}
+	usage := bedrockResp.Usage.usage()
 	meta.Cost = bedrockPricing(req.Model).Cost(usage.PromptTokens, usage.CompletionTokens)
 	return ChatResponse{
 		ID:      fmt.Sprintf("bedrock-%d", time.Now().UnixNano()),
@@ -241,6 +232,56 @@ func (b *Bedrock) ChatCompletion(ctx context.Context, req ChatRequest) (ChatResp
 		}},
 		Usage: usage,
 	}, meta, nil
+}
+
+func (b *Bedrock) ChatCompletionStream(ctx context.Context, req ChatRequest) (<-chan ChatResponseChunk, ProviderMeta, error) {
+	start := time.Now()
+	meta := ProviderMeta{Provider: b.name, ProviderType: "bedrock", Model: req.Model, Timestamp: start}
+	httpReq, err := b.newConverseRequest(ctx, req, true)
+	if err != nil {
+		meta.Error = err.Error()
+		return nil, meta, err
+	}
+	resp, err := streamingClient(b.client).Do(httpReq)
+	meta.Latency = time.Since(start)
+	if err != nil {
+		meta.Error = err.Error()
+		return nil, meta, fmt.Errorf("bedrock converse stream request: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		upstreamErr := newUpstreamError(b.name, "bedrock converse stream error", resp)
+		_ = resp.Body.Close()
+		meta.Error = upstreamErr.Body
+		return nil, meta, upstreamErr
+	}
+	return streamBedrock(ctx, resp.Body, b.name, req.Model), meta, nil
+}
+
+func (b *Bedrock) newConverseRequest(ctx context.Context, req ChatRequest, stream bool) (*http.Request, error) {
+	bedrockReq, err := b.toConverseRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(bedrockReq)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := b.converseURL(req.Model)
+	if stream {
+		endpoint += "-stream"
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if stream {
+		httpReq.Header.Set("Accept", "application/vnd.amazon.eventstream")
+	}
+	if err := b.sign(httpReq, body, time.Now().UTC()); err != nil {
+		return nil, err
+	}
+	return httpReq, nil
 }
 
 // isBedrockClaudeModel reports whether a Bedrock model id (or inference

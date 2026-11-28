@@ -14,6 +14,8 @@ import (
 // exposes the configured OmniSwitch guardrails without sending customer input
 // to a third-party moderation API.
 func (h *Handler) Moderations(w http.ResponseWriter, r *http.Request) {
+	r, span := startInferenceSpan(r, "/v1/moderations")
+	defer span.End()
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "only POST is supported")
 		return

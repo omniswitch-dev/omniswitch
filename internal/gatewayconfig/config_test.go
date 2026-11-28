@@ -149,7 +149,7 @@ func TestValidateRejectsInvalidRoute(t *testing.T) {
 }
 
 func TestValidateRouteRetryAndFallbackOptions(t *testing.T) {
-	cfg, err := Parse([]byte(`routes: {logical: {provider: openai, retry_backoff_mode: exponential, fallback_codes: [429, 503]}}`), ".yaml")
+	cfg, err := Parse([]byte(`routes: {logical: {provider: openai, retry_backoff_mode: exponential, fallback_codes: [429, 503], failover_timeout: 4s}}`), ".yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,10 +157,16 @@ func TestValidateRouteRetryAndFallbackOptions(t *testing.T) {
 	if route.RetryBackoffMode != "exponential" || len(route.FallbackCodes) != 2 || route.FallbackCodes[0] != 429 || route.FallbackCodes[1] != 503 {
 		t.Fatalf("parsed route = %+v", route)
 	}
+	if route.FailoverTimeout != "4s" {
+		t.Fatalf("failover timeout = %q, want 4s", route.FailoverTimeout)
+	}
 	for _, tc := range []struct{ setting, field string }{
 		{"retry_backoff_mode: arbitrary", "retry_backoff_mode"},
 		{"fallback_codes: [200]", "fallback_codes"},
 		{"fallback_codes: [600]", "fallback_codes"},
+		{"failover_timeout: 0s", "failover_timeout"},
+		{"failover_timeout: -1s", "failover_timeout"},
+		{"failover_timeout: never", "failover_timeout"},
 	} {
 		input := "routes: {logical: {provider: openai, " + tc.setting + "}}"
 		_, err := Parse([]byte(input), ".yaml")
