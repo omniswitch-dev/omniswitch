@@ -176,7 +176,14 @@ release:
   mode: replace
   header: |
     ## OmniSwitch {{ .Tag }}
-    Download the archive for your platform, extract, and run:
-    `OPENAI_API_KEY=sk-... ./omniswitch serve`
+
+    Download and extract the archive for your platform. Run `./omniswitch demo`
+    to see provider failover in action without an API key.
+
+    To connect a real provider, run `OPENAI_API_KEY=sk-... ./omniswitch serve`.
+
     Docker: `docker run -p 8080:8080 -e OPENAI_API_KEY=sk-... ghcr.io/omniswitch-dev/omniswitch:{{ .Version }}`
+
+    See the [changelog](https://github.com/omniswitch-dev/omniswitch/blob/{{ .Tag }}/CHANGELOG.md)
+    for compatibility changes and new features.
 

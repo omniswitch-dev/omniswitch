@@ -38,8 +38,13 @@ Primary restored: primary-chat | trace: primary (ok)
 ```
 
 Both providers are local mocks and the demo cleans up its temporary data.
-For configurable servers you can leave running and inspect in the dashboard,
-follow the [local failover walkthrough](docs/FAILOVER_QUICKSTART.md).
+The dashboard recording below shows the primary returning HTTP 503, the backup
+completing the same request, and the primary serving traffic again.
+
+![OmniSwitch request traces showing primary success, an HTTP 503 followed by a successful backup attempt, and primary recovery](docs/assets/failover-trace.gif)
+
+Run the [local failover walkthrough](docs/FAILOVER_QUICKSTART.md) to inspect
+these traces in your own dashboard.
 
 ## Key Capabilities
 
