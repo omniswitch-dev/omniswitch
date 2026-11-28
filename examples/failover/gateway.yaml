@@ -1,0 +1,30 @@
+apiVersion: omniswitch.dev/v1
+kind: GatewayConfig
+
+gateway:
+  listen: "127.0.0.1:8180"
+  auth: false
+  cache_threshold: 0
+
+providers:
+  - name: mock-primary
+    type: custom
+    base_url: http://127.0.0.1:4181/v1
+    models: [primary-chat]
+  - name: mock-backup
+    type: custom
+    base_url: http://127.0.0.1:4182/v1
+    models: [backup-chat]
+
+routes:
+  support-chat:
+    strategy: fallback
+    variants:
+      - provider: mock-primary
+        model: primary-chat
+        weight: 100
+    fallback_targets:
+      - provider: mock-backup
+        model: backup-chat
+    max_retries: 0
+    timeout: 5s

@@ -59,6 +59,44 @@ func TestDashboardAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestPrometheusSeparatesRollingGaugesFromProcessCounter(t *testing.T) {
+	st := newDashboardTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	older := store.RequestLog{ID: "older", Timestamp: now.Add(-25 * time.Hour), Decision: "DENY", TotalTokens: 10}
+	recent := store.RequestLog{ID: "recent", Timestamp: now, Decision: "ALLOW", TotalTokens: 4, LatencyMs: 12}
+	for _, row := range []store.RequestLog{older, recent} {
+		if err := st.InsertLog(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.InsertLog(ctx, recent); err == nil {
+		t.Fatal("duplicate request log insert succeeded")
+	}
+
+	mux := http.NewServeMux()
+	New(st).RegisterPrometheus(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics returned %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, line := range []string{
+		"# TYPE omniswitch_requests_last_24h gauge",
+		"omniswitch_requests_last_24h 1",
+		"omniswitch_requests_denied_last_24h 0",
+		"omniswitch_tokens_last_24h 4",
+		"omniswitch_request_latency_last_24h_seconds 0.012",
+		"# TYPE omniswitch_request_logs_written_total counter",
+		"omniswitch_request_logs_written_total 2",
+		"omniswitch_requests_total 1",
+	} {
+		if !strings.Contains(rec.Body.String(), "\n"+line+"\n") {
+			t.Errorf("GET /metrics missing line %q", line)
+		}
+	}
+}
+
 func TestDashboardConfigTogglePreservesBody(t *testing.T) {
 	st := newDashboardTestStore(t)
 	mux := http.NewServeMux()

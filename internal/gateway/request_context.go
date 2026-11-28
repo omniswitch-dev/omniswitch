@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/omniswitch-dev/omniswitch/internal/router"
 	"github.com/omniswitch-dev/omniswitch/internal/store"
 )
 
@@ -82,6 +83,10 @@ func normalizedMetadataJSON(value string) string {
 		fallback, _ := json.Marshal(map[string]any{"_invalid_metadata": value})
 		return string(fallback)
 	}
+	if decoded == nil {
+		return "{}"
+	}
+	delete(decoded, "_spans")
 	encoded, err := json.Marshal(decoded)
 	if err != nil {
 		return "{}"
@@ -90,16 +95,24 @@ func normalizedMetadataJSON(value string) string {
 }
 
 type traceRecorder struct {
-	mu    sync.Mutex
-	spans []store.TraceSpan
+	mu                 sync.Mutex
+	spans              []store.TraceSpan
+	providerAttempts   int
+	lastProviderSpanAt int
 }
+
+const maxRecordedProviderAttempts = 64
 
 func newTraceRecorder() *traceRecorder {
 	return &traceRecorder{}
 }
 
 func WithTraceRecorder(ctx context.Context, recorder *traceRecorder) context.Context {
-	return context.WithValue(ctx, traceRecorderKey, recorder)
+	ctx = context.WithValue(ctx, traceRecorderKey, recorder)
+	if recorder == nil {
+		return ctx
+	}
+	return router.WithProviderAttemptObserver(ctx, recorder.recordProviderAttempt)
 }
 
 func TraceRecorderFromContext(ctx context.Context) *traceRecorder {
@@ -125,6 +138,37 @@ func recordTraceSpan(ctx context.Context, name, providerName, status string, sta
 		Status:     status,
 		Metadata:   metadata,
 	})
+}
+
+func (r *traceRecorder) recordProviderAttempt(attempt router.ProviderAttempt) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.providerAttempts++
+	metadata := map[string]any{
+		"sequence": r.providerAttempts,
+		"model":    attempt.Model,
+		"retry":    attempt.Retry,
+		"fallback": attempt.Fallback,
+		"stream":   attempt.Stream,
+	}
+	if attempt.StatusCode >= 100 && attempt.StatusCode <= 599 {
+		metadata["status_code"] = attempt.StatusCode
+	}
+	span := store.TraceSpan{
+		Name:       "provider_attempt",
+		Provider:   attempt.Provider,
+		Start:      attempt.Start.UTC(),
+		DurationMs: float64(attempt.Duration) / float64(time.Millisecond),
+		Status:     attempt.Status,
+		Metadata:   metadata,
+	}
+	// Keep early failures and the final outcome for routes with long chains.
+	if r.providerAttempts > maxRecordedProviderAttempts {
+		r.spans[r.lastProviderSpanAt] = span
+		return
+	}
+	r.lastProviderSpanAt = len(r.spans)
+	r.spans = append(r.spans, span)
 }
 
 func spansFromContext(ctx context.Context) []store.TraceSpan {

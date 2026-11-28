@@ -125,9 +125,13 @@ its own `function_call` item. Streaming emits `response.created`,
 `response.content_part.done`, `response.function_call_arguments.delta`,
 `response.function_call_arguments.done`, `response.output_item.done`, and
 `response.completed` as applicable, followed by `[DONE]`. Events have monotonic
-`sequence_number` values, and the completed response includes the assembled
-`output` array even for text-only streams. A mid-stream error sends
-`response.failed`.
+`sequence_number` values, and the terminal response includes the assembled
+`output` array even for text-only streams. If the provider stops at a token limit
+or reports a content filter, the response has status `incomplete` and
+`incomplete_details.reason` is `max_output_tokens` or `content_filter`.
+Streaming emits `response.incomplete` and preserves partial output. Treat tool
+calls marked `incomplete` as partial, since their arguments may be unfinished.
+A mid-stream error sends `response.failed`.
 
 ### `POST /v1/messages`
 

@@ -18,7 +18,7 @@ import (
 )
 
 func main() {
-	addr := ":" + envOr("MOCK_PORT", "4000")
+	addr := envOr("MOCK_LISTEN", ":"+envOr("MOCK_PORT", "4000"))
 
 	cfg := defaultConfig()
 	if v := os.Getenv("MOCK_BASE_DELAY_MS"); v != "" {
