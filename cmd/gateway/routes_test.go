@@ -142,8 +142,15 @@ func TestDashboardShellLoadsBeforeAuthentication(t *testing.T) {
 	h := newRouteTestServer(t)
 	for _, path := range []string{"/", "/keys", "/playground", "/traces/example"} {
 		rec := serveRoute(h, http.MethodGet, path, false)
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dashboard-access-form") {
+		if rec.Code != http.StatusOK {
 			t.Errorf("GET %s = %d, want the public dashboard shell", path, rec.Code)
+			continue
+		}
+		body := rec.Body.String()
+		for _, element := range []string{"dashboard-access-form", `id="dashboard-theme"`, `class="logo-mark"`, `rel="icon"`} {
+			if !strings.Contains(body, element) {
+				t.Errorf("GET %s dashboard shell is missing %s", path, element)
+			}
 		}
 	}
 	if rec := serveRoute(h, http.MethodHead, "/keys", false); rec.Code != http.StatusOK || rec.Body.Len() != 0 {

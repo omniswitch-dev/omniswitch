@@ -4,35 +4,98 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OmniSwitch - AI Gateway Dashboard</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="icon" type="image/svg+xml"
+  href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2072%22%3E%3Ctitle%3EOmniSwitch%3C%2Ftitle%3E%3Cstyle%3E%40media(prefers-color-scheme%3Adark)%7Bpath%7Bfill%3A%23c7a7f3%7D%7D%3C%2Fstyle%3E%3Cg%20fill%3D%22%237542bf%22%3E%3Cpath%20d%3D%22M40%2010V7c0-2.5%202.5-3.5%204.4-1.8L56%2015.2c3%202.6%201.2%207.3-2.8%207.3H27c-8.6%200-14.5%204.7-14.5%2010.3%200%202.7%202.5%204.2%206.5%204.2h7c2%200%204%201.8%204%203.5S28.5%2043%2026.5%2043H19C10.6%2043%205%2038.6%205%2032.8c0-10.3%209.8-18.3%2022-18.3h9c2.5%200%204-1.7%204-4.5Z%22%2F%3E%3Cpath%20d%3D%22M40%2010V7c0-2.5%202.5-3.5%204.4-1.8L56%2015.2c3%202.6%201.2%207.3-2.8%207.3H27c-8.6%200-14.5%204.7-14.5%2010.3%200%202.7%202.5%204.2%206.5%204.2h7c2%200%204%201.8%204%203.5S28.5%2043%2026.5%2043H19C10.6%2043%205%2038.6%205%2032.8c0-10.3%209.8-18.3%2022-18.3h9c2.5%200%204-1.7%204-4.5Z%22%20transform%3D%22rotate(180%2032%2036)%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E">
+<script>
+(() => {
+  const key = "omniswitch.dashboard.theme";
+  const system = window.matchMedia("(prefers-color-scheme: dark)");
+  let preference = "dark";
+
+  function applyPreference(value) {
+    preference = ["light", "dark", "system"].includes(value) ? value : "dark";
+    document.documentElement.dataset.theme = preference === "system"
+      ? (system.matches ? "dark" : "light")
+      : preference;
+  }
+
+  // Apply the saved theme before paint. Storage can be unavailable.
+  try {
+    applyPreference(localStorage.getItem(key));
+  } catch {
+    applyPreference("dark");
+  }
+
+  system.addEventListener("change", () => {
+    if (preference === "system") applyPreference(preference);
+  });
+
+  document.addEventListener("DOMContentLoaded", () => {
+    const select = document.getElementById("dashboard-theme");
+    select.value = preference;
+    select.closest("label").hidden = false;
+    select.addEventListener("change", () => {
+      applyPreference(select.value);
+      try {
+        localStorage.setItem(key, preference);
+      } catch {}
+    });
+
+    window.addEventListener("storage", (event) => {
+      if ((event.key === key || event.key === null) && event.storageArea === localStorage) {
+        applyPreference(event.newValue);
+        select.value = preference;
+      }
+    });
+  });
+})();
+</script>
 <style>
 *{box-sizing:border-box}
 :root{
-  --bg:#0d0f12;
-  --surface:#15181d;
-  --surface-2:#1d2229;
-  --surface-3:#242a32;
-  --border:#313841;
-  --text:#eef2f5;
-  --muted:#9aa5b1;
-  --faint:#69737f;
-  --accent:#20c7b5;
-  --accent-2:#f3b14b;
-  --green:#36d399;
-  --red:#fb7185;
-  --yellow:#facc15;
-  --blue:#60a5fa;
-  --shadow:0 18px 40px rgba(0,0,0,.24);
+  color-scheme:dark;
+  --bg:#131217;
+  --surface:#1a1820;
+  --surface-2:#1c1a23;
+  --surface-3:#30283d;
+  --border:#35313f;
+  --text:#f3eff9;
+  --muted:#b4aebf;
+  --accent:#bd9aef;
+  --on-accent:#131217;
+  --green:#80d4ac;
+  --red:#fb8a9f;
+  --yellow:#e4bc76;
+  --blue:#8dbbff;
+  --shadow:0 12px 28px rgba(0,0,0,.18);
 }
-body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font-family:Inter,Arial,sans-serif;display:flex}
+:root[data-theme="light"]{
+  color-scheme:light;
+  --bg:#fcfcfd;
+  --surface:#fff;
+  --surface-2:#f5f5f7;
+  --surface-3:#eeeaf4;
+  --border:#e3e2e8;
+  --text:#242329;
+  --muted:#65636f;
+  --accent:#7542bf;
+  --on-accent:#fff;
+  --green:#22704f;
+  --red:#ab2846;
+  --yellow:#8b5c0c;
+  --blue:#255db2;
+  --shadow:0 12px 28px rgba(36,35,41,.06);
+}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;display:flex}
 button,input,select,textarea{font:inherit}
 button{border:0}
-.sidebar{width:232px;background:#111419;border-right:1px solid var(--border);padding:18px 0;position:fixed;inset:0 auto 0 0;z-index:20;display:flex;flex-direction:column}
-.logo{padding:0 18px 18px;font-size:19px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:10px}
-.logo-mark{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--accent),var(--accent-2));display:inline-block;position:relative}
-.logo-mark:after{content:"";position:absolute;inset:7px;border:2px solid rgba(13,15,18,.8);border-radius:5px}
+.sidebar{width:232px;background:var(--surface);border-right:1px solid var(--border);padding:18px 0;position:fixed;inset:0 auto 0 0;z-index:20;display:flex;flex-direction:column;overflow-y:auto}
+.sidebar-brand{display:grid;gap:12px;padding:0 18px 18px}
+.logo{font-size:19px;font-weight:700;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.logo-mark{flex:none;color:var(--accent)}
+.theme-control:not([hidden]){display:flex;align-items:center;gap:8px}
+.theme-control{font-size:13px;color:var(--muted)}
+.theme-control select{padding:5px 6px}
 .nav{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
 .nav button{width:100%;background:transparent;color:var(--muted);padding:10px 18px;text-align:left;border-left:3px solid transparent;cursor:pointer;font-size:14px;font-weight:600}
 .nav button:hover,.nav button.active{color:var(--text);background:var(--surface-2);border-left-color:var(--accent)}
@@ -42,11 +105,11 @@ button{border:0}
 .page-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:20px}
 .page-header h1{font-size:24px;line-height:1.15;margin:0;font-weight:700}
 .page-header p{margin:6px 0 0;color:var(--muted);font-size:13px}
-.badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;background:rgba(54,211,153,.14);color:var(--green);border:1px solid rgba(54,211,153,.28);white-space:nowrap}
+.badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;background:color-mix(in srgb,var(--green) 14%,transparent);color:var(--green);border:1px solid color-mix(in srgb,var(--green) 28%,transparent);white-space:nowrap}
 .metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-bottom:20px}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:18px;box-shadow:var(--shadow);position:relative;overflow:hidden}
 .card:before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--accent)}
-.card.warn:before{background:var(--accent-2)}
+.card.warn:before{background:var(--yellow)}
 .card.good:before{background:var(--green)}
 .card.bad:before{background:var(--red)}
 .label{color:var(--muted);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
@@ -61,28 +124,28 @@ button{border:0}
 .field label,.inline-field label{color:var(--muted);font-size:12px;font-weight:700}
 .inline-field{display:flex;align-items:center;gap:8px}
 input,select,textarea{background:var(--surface-2);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:9px 11px;outline:none}
-input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(32,199,181,.12)}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 textarea{width:100%;resize:vertical;min-height:110px;line-height:1.5}
 input[type=range]{padding:0;accent-color:var(--accent)}
 input[type=checkbox]{accent-color:var(--accent)}
 .btn{border-radius:6px;padding:9px 14px;background:var(--surface-3);color:var(--text);font-weight:700;cursor:pointer;border:1px solid var(--border)}
 .btn:hover{border-color:var(--accent);transform:translateY(-1px)}
 .btn:disabled{opacity:.55;cursor:not-allowed;transform:none}
-.btn-primary{background:var(--accent);border-color:var(--accent);color:#061210}
-.btn-danger{background:rgba(251,113,133,.12);border-color:rgba(251,113,133,.4);color:var(--red)}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn-danger{background:color-mix(in srgb,var(--red) 12%,transparent);border-color:color-mix(in srgb,var(--red) 40%,transparent);color:var(--red)}
 .btn-small{padding:5px 9px;font-size:12px}
 .link-button{background:transparent;border:0;color:var(--accent);padding:0;font-weight:700;cursor:pointer}
 .link-button:hover{text-decoration:underline}
 table{width:100%;border-collapse:collapse}
 th{text-align:left;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em;border-bottom:1px solid var(--border);padding:12px 14px}
 td{font-size:13px;border-bottom:1px solid var(--border);padding:12px 14px;color:var(--text)}
-tr:hover td{background:rgba(255,255,255,.025)}
-code{background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:2px 6px;color:var(--accent-2)}
+tr:hover td{background:var(--surface-2)}
+code{background:var(--surface-2);border:1px solid var(--border);border-radius:5px;padding:2px 6px;color:var(--accent)}
 .badge-sm{display:inline-flex;border-radius:999px;padding:3px 8px;font-size:11px;font-weight:700}
-.status-success{background:rgba(54,211,153,.13);color:var(--green)}
-.status-error{background:rgba(251,113,133,.14);color:var(--red)}
-.status-denied{background:rgba(250,204,21,.14);color:var(--yellow)}
-.status-neutral{background:rgba(154,165,177,.14);color:var(--muted)}
+.status-success{background:color-mix(in srgb,var(--green) 13%,transparent);color:var(--green)}
+.status-error{background:color-mix(in srgb,var(--red) 14%,transparent);color:var(--red)}
+.status-denied{background:color-mix(in srgb,var(--yellow) 14%,transparent);color:var(--yellow)}
+.status-neutral{background:color-mix(in srgb,var(--muted) 14%,transparent);color:var(--muted)}
 .provider-badge{background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:3px 8px;font-size:12px;color:var(--text)}
 .empty{padding:34px;text-align:center;color:var(--muted);font-size:13px}
 .muted{color:var(--muted)}
@@ -92,26 +155,26 @@ code{background:var(--surface-2);border:1px solid var(--border);border-radius:5p
 .status-line{min-height:20px;font-size:13px;color:var(--muted)}
 .status-line.ok{color:var(--green)}
 .status-line.err{color:var(--red)}
-.output{background:#0a0c0f;border:1px solid var(--border);border-radius:8px;min-height:342px;max-height:560px;overflow:auto;padding:16px;white-space:pre-wrap;word-break:break-word;line-height:1.65;font-size:14px}
+.output{background:var(--bg);border:1px solid var(--border);border-radius:8px;min-height:342px;max-height:560px;overflow:auto;padding:16px;white-space:pre-wrap;word-break:break-word;line-height:1.65;font-size:14px}
 .meta-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .chip{display:inline-flex;align-items:center;border:1px solid var(--border);background:var(--surface-2);border-radius:999px;padding:5px 9px;font-size:12px;color:var(--muted)}
-.code-input{min-height:320px;font-family:"Cascadia Mono","Consolas",monospace;font-size:13px;tab-size:2;background:#0a0c0f}
+.code-input{min-height:320px;font-family:"Cascadia Mono","Consolas",monospace;font-size:13px;tab-size:2;background:var(--bg)}
 .config-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--border)}
-.config-row:hover{background:rgba(255,255,255,.025)}
+.config-row:hover{background:var(--surface-2)}
 .config-title{font-weight:700}
 .config-meta{color:var(--muted);font-size:12px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .switch{position:relative;display:inline-flex;width:42px;height:24px;align-items:center;cursor:pointer}
 .switch input{position:absolute;opacity:0;pointer-events:none}
 .switch span{position:absolute;inset:0;background:var(--surface-3);border:1px solid var(--border);border-radius:999px;transition:.18s}
 .switch span:before{content:"";position:absolute;width:16px;height:16px;left:3px;top:3px;border-radius:50%;background:var(--muted);transition:.18s}
-.switch input:checked+span{background:rgba(54,211,153,.2);border-color:rgba(54,211,153,.55)}
+.switch input:checked+span{background:color-mix(in srgb,var(--green) 20%,transparent);border-color:color-mix(in srgb,var(--green) 55%,transparent)}
 .switch input:checked+span:before{transform:translateX(18px);background:var(--green)}
 .waterfall{display:flex;flex-direction:column;gap:12px;padding:18px}
 .waterfall-row{display:grid;grid-template-columns:190px minmax(180px,1fr) 86px;gap:12px;align-items:center}
 .span-label{min-width:0}
 .span-label strong{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .span-label span{display:block;color:var(--muted);font-size:12px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.track{height:18px;background:#0a0c0f;border:1px solid var(--border);border-radius:999px;position:relative;overflow:hidden}
+.track{height:18px;background:var(--bg);border:1px solid var(--border);border-radius:999px;position:relative;overflow:hidden}
 .bar{position:absolute;top:3px;height:10px;border-radius:999px;left:var(--left);width:var(--width);background:var(--accent)}
 .bar.success{background:var(--green)}
 .bar.error{background:var(--red)}
@@ -121,7 +184,7 @@ code{background:var(--surface-2);border:1px solid var(--border);border-radius:5p
 .trace-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;padding:18px;border-bottom:1px solid var(--border)}
 .trace-summary .mini{background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:12px}
 .trace-summary .mini strong{display:block;font-size:18px;margin-top:5px;word-break:break-word}
-.raw-block{background:#0a0c0f;border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;max-height:280px;font-family:"Cascadia Mono","Consolas",monospace;font-size:12px;line-height:1.55}
+.raw-block{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;max-height:280px;font-family:"Cascadia Mono","Consolas",monospace;font-size:12px;line-height:1.55}
 #dashboard-access{margin-bottom:16px}
 #dashboard-access summary{cursor:pointer;color:var(--muted);font-size:13px}
 #dashboard-access form{margin:10px 0 0}
@@ -138,8 +201,8 @@ code{background:var(--surface-2);border:1px solid var(--border);border-radius:5p
 }
 @media(max-width:780px){
   body{display:block}
-  .sidebar{position:sticky;width:100%;height:auto;inset:auto;padding:12px 0}
-  .logo{padding:0 14px 12px}
+  .sidebar{position:sticky;width:100%;height:auto;inset:auto;padding:12px 0;overflow:visible}
+  .sidebar-brand{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 14px 12px}
   .nav{flex-direction:row;overflow-x:auto;padding:0 10px 4px}
   .nav button{white-space:nowrap;border-left:0;border-bottom:3px solid transparent;border-radius:6px;padding:9px 12px}
   .nav button.active{border-left-color:transparent;border-bottom-color:var(--accent)}
@@ -151,7 +214,23 @@ code{background:var(--surface-2);border:1px solid var(--border);border-radius:5p
 </head>
 <body>
 <nav class="sidebar" aria-label="Dashboard">
-  <div class="logo"><span class="logo-mark" aria-hidden="true"></span>OmniSwitch</div>
+  <div class="sidebar-brand">
+    <div class="logo">
+      <svg class="logo-mark" width="25" height="28" viewBox="0 0 64 72" fill="currentColor" aria-hidden="true">
+        <path id="omniswitch-mark-path" d="M40 10V7c0-2.5 2.5-3.5 4.4-1.8L56 15.2c3 2.6 1.2 7.3-2.8 7.3H27c-8.6 0-14.5 4.7-14.5 10.3 0 2.7 2.5 4.2 6.5 4.2h7c2 0 4 1.8 4 3.5S28.5 43 26.5 43H19C10.6 43 5 38.6 5 32.8c0-10.3 9.8-18.3 22-18.3h9c2.5 0 4-1.7 4-4.5Z"/>
+        <use href="#omniswitch-mark-path" transform="rotate(180 32 36)"/>
+      </svg>
+      <span>OmniSwitch</span>
+    </div>
+    <label class="theme-control" hidden>
+      Theme
+      <select id="dashboard-theme">
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+        <option value="system">System</option>
+      </select>
+    </label>
+  </div>
   <ul class="nav">
     <li><button type="button" class="active" data-section="overview" data-path="/overview">Overview</button></li>
     <li><button type="button" data-section="playground" data-path="/playground">Playground</button></li>
