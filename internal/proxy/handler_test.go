@@ -131,6 +131,8 @@ func TestHandlerStreamsSSEFromUpstream(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Mcp-Session-Id", "session-1")
+		w.Header().Set("X-Ratelimit-Limit-Requests", "500")
+		w.Header().Set("X-Ratelimit-Remaining-Requests", "200")
 		_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\"}\n\n"))
 	}))
 	defer upstream.Close()
@@ -145,9 +147,16 @@ func TestHandlerStreamsSSEFromUpstream(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
 	req.Header.Set("Accept", "text/event-stream")
 	recorder := httptest.NewRecorder()
+	recorder.Header().Set("X-Ratelimit-Limit-Requests", "100")
 	handler.ServeHTTP(recorder, req)
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Header().Get("Content-Type"), "text/event-stream") || recorder.Header().Get("Mcp-Session-Id") != "session-1" || !strings.Contains(recorder.Body.String(), "event: message") {
 		t.Fatalf("status/headers/body = %d/%v/%q, want SSE response", recorder.Code, recorder.Header(), recorder.Body.String())
+	}
+	if got := recorder.Header().Values("X-Ratelimit-Limit-Requests"); len(got) != 1 || got[0] != "100" {
+		t.Fatalf("quota limit headers = %v, want gateway limit only", got)
+	}
+	if got := recorder.Header().Get("X-Ratelimit-Remaining-Requests"); got != "200" {
+		t.Fatalf("remaining upstream quota = %q, want 200 when the gateway header is absent", got)
 	}
 	if got := recorder.Result().Header.Get("X-Accel-Buffering"); got != "no" {
 		t.Fatalf("X-Accel-Buffering = %q, want no for SSE", got)

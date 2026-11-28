@@ -39,21 +39,23 @@ const (
 
 // Route defines how to reach a provider for a given request.
 type Route struct {
-	Strategy        Strategy           `json:"strategy,omitempty" yaml:"strategy,omitempty"`
-	Provider        string             `json:"provider" yaml:"provider"`
-	Fallbacks       []string           `json:"fallbacks,omitempty" yaml:"fallbacks,omitempty"`
-	FallbackTargets []FallbackTarget   `json:"fallback_targets,omitempty" yaml:"fallback_targets,omitempty"`
-	MaxRetries      int                `json:"max_retries,omitempty" yaml:"max_retries,omitempty"`
-	RetryBackoff    string             `json:"retry_backoff,omitempty" yaml:"retry_backoff,omitempty"`
-	RetryCodes      []int              `json:"retry_codes,omitempty" yaml:"retry_codes,omitempty"`
-	Timeout         string             `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	ShadowProvider  string             `json:"shadow_provider,omitempty" yaml:"shadow_provider,omitempty"`
-	DefaultParams   map[string]any     `json:"default_params,omitempty" yaml:"default_params,omitempty"`
-	OverrideParams  map[string]any     `json:"override_params,omitempty" yaml:"override_params,omitempty"`
-	DropParams      []string           `json:"drop_params,omitempty" yaml:"drop_params,omitempty"`
-	Variants        []Variant          `json:"variants,omitempty" yaml:"variants,omitempty"`
-	PrependMessages []provider.Message `json:"prepend_messages,omitempty" yaml:"prepend_messages,omitempty"`
-	AppendMessages  []provider.Message `json:"append_messages,omitempty" yaml:"append_messages,omitempty"`
+	Strategy         Strategy           `json:"strategy,omitempty" yaml:"strategy,omitempty"`
+	Provider         string             `json:"provider" yaml:"provider"`
+	Fallbacks        []string           `json:"fallbacks,omitempty" yaml:"fallbacks,omitempty"`
+	FallbackTargets  []FallbackTarget   `json:"fallback_targets,omitempty" yaml:"fallback_targets,omitempty"`
+	FallbackCodes    []int              `json:"fallback_codes,omitempty" yaml:"fallback_codes,omitempty"`
+	MaxRetries       int                `json:"max_retries,omitempty" yaml:"max_retries,omitempty"`
+	RetryBackoff     string             `json:"retry_backoff,omitempty" yaml:"retry_backoff,omitempty"`
+	RetryBackoffMode BackoffMode        `json:"retry_backoff_mode,omitempty" yaml:"retry_backoff_mode,omitempty"`
+	RetryCodes       []int              `json:"retry_codes,omitempty" yaml:"retry_codes,omitempty"`
+	Timeout          string             `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	ShadowProvider   string             `json:"shadow_provider,omitempty" yaml:"shadow_provider,omitempty"`
+	DefaultParams    map[string]any     `json:"default_params,omitempty" yaml:"default_params,omitempty"`
+	OverrideParams   map[string]any     `json:"override_params,omitempty" yaml:"override_params,omitempty"`
+	DropParams       []string           `json:"drop_params,omitempty" yaml:"drop_params,omitempty"`
+	Variants         []Variant          `json:"variants,omitempty" yaml:"variants,omitempty"`
+	PrependMessages  []provider.Message `json:"prepend_messages,omitempty" yaml:"prepend_messages,omitempty"`
+	AppendMessages   []provider.Message `json:"append_messages,omitempty" yaml:"append_messages,omitempty"`
 }
 
 // FallbackTarget specifies the model to use on a backup provider account.
@@ -352,7 +354,7 @@ func (r *Router) Embeddings(ctx context.Context, req provider.EmbeddingRequest, 
 		}
 		r.recordAttemptFailure(ctx, admission, err)
 		lastErr = err
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !allowsFallback(err, route.FallbackCodes) {
 			break
 		}
 	}
@@ -394,7 +396,7 @@ func (r *Router) ImageGeneration(ctx context.Context, req provider.ImageRequest,
 		}
 		r.recordAttemptFailure(ctx, admission, err)
 		lastErr = err
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !allowsFallback(err, route.FallbackCodes) {
 			break
 		}
 	}
@@ -436,7 +438,7 @@ func (r *Router) Transcription(ctx context.Context, req provider.TranscriptionRe
 		}
 		r.recordAttemptFailure(ctx, admission, err)
 		lastErr = err
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !allowsFallback(err, route.FallbackCodes) {
 			break
 		}
 	}
@@ -478,7 +480,7 @@ func (r *Router) Speech(ctx context.Context, req provider.SpeechRequest, provide
 		cancel()
 		r.recordAttemptFailure(ctx, admission, err)
 		lastErr = err
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !allowsFallback(err, route.FallbackCodes) {
 			break
 		}
 	}
@@ -533,7 +535,7 @@ func (r *Router) Rerank(ctx context.Context, req provider.RerankRequest, provide
 		}
 		r.recordAttemptFailure(ctx, admission, err)
 		lastErr = err
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !allowsFallback(err, route.FallbackCodes) {
 			break
 		}
 	}
@@ -563,6 +565,7 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 			maxRetries = 1
 		}
 
+		var targetErr error
 		for attempt := 0; attempt < maxRetries; attempt++ {
 			if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
 				traceSkippedProvider(ctx, prov.Name(), req.Model, attempt, target.fallback, false, lastErr)
@@ -586,23 +589,22 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 			finishProviderSpan(span, meta, err)
 			r.recordAttemptFailure(ctx, admission, err)
 			lastErr = err
+			targetErr = err
 			meta.Retries = attempt
 
 			// The caller is gone: neither retries nor fallbacks can help.
 			if ctx.Err() != nil {
 				return provider.ChatResponse{}, meta, ctx.Err()
 			}
-			// A non-retryable error ends the retries against this provider,
-			// but the next provider in the fallback chain is still tried
-			// (the same behaviour as ExecuteStream).
+			// Evaluate fallback policy after retries against this provider.
 			if !isRetryable(err, route.RetryCodes) {
 				break
 			}
 
-			// Brief backoff before retry. A Retry-After hint that is too
-			// long moves on to the next provider instead of waiting.
+			// End retries against this provider if its Retry-After hint
+			// exceeds the allowed wait.
 			if attempt < maxRetries-1 {
-				delay, ok := retryWait(route.RetryBackoff, attempt, err)
+				delay, ok := retryWait(route, attempt, err)
 				if !ok {
 					break
 				}
@@ -610,6 +612,10 @@ func (r *Router) Execute(ctx context.Context, req provider.ChatRequest, provider
 					return provider.ChatResponse{}, meta, err
 				}
 			}
+		}
+		if targetErr != nil && !allowsFallback(targetErr, route.FallbackCodes) {
+			lastErr = targetErr
+			break
 		}
 	}
 
@@ -641,6 +647,7 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 			continue
 		}
 
+		var targetErr error
 		for attempt := 0; attempt < attempts; attempt++ {
 			if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
 				traceSkippedProvider(ctx, prov.Name(), req.Model, attempt, target.fallback, nativeStream, lastErr)
@@ -650,10 +657,9 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 			var meta provider.ProviderMeta
 			var err error
 			if nativeStream {
-				chunks, meta, err = r.startStream(ctx, prov.Name(), streamer, req, timeout, attempt, target.fallback)
+				chunks, meta, err = r.startStream(ctx, prov.Name(), streamer, req, timeout, attempt, target.fallback, admission)
 			} else {
-				// These providers return a complete response before we can stream
-				// anything to the client, so the same retry rules apply.
+				// Buffered providers can also retry before emitting a chunk.
 				callCtx, cancel := withRouteTimeout(ctx, route.Timeout)
 				callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, attempt, target.fallback, false)
 				var resp provider.ChatResponse
@@ -663,12 +669,12 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 					if meta.Model == "" {
 						meta.Model = req.Model
 					}
+					admission.Success()
 					chunks = provider.StreamFromResponse(ctx, resp)
 				}
 				finishProviderSpan(span, meta, err)
 			}
 			if err == nil {
-				admission.Success()
 				r.recordLatency(prov.Name(), meta.Latency)
 				meta.Retries = attempt
 				meta.Fallback = target.fallback
@@ -679,6 +685,7 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 			}
 			r.recordAttemptFailure(ctx, admission, err)
 			lastErr = err
+			targetErr = err
 			if ctx.Err() != nil {
 				return nil, meta, ctx.Err()
 			}
@@ -686,7 +693,7 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 				break
 			}
 			if attempt < attempts-1 {
-				delay, ok := retryWait(route.RetryBackoff, attempt, err)
+				delay, ok := retryWait(route, attempt, err)
 				if !ok {
 					break
 				}
@@ -694,6 +701,10 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 					return nil, meta, err
 				}
 			}
+		}
+		if targetErr != nil && !allowsFallback(targetErr, route.FallbackCodes) {
+			lastErr = targetErr
+			break
 		}
 	}
 
@@ -722,7 +733,7 @@ const finalChunkGrace = time.Second
 // or with a terminal chunk whose Err field is set, and the attempt's context
 // is cancelled when the relay finishes so no timer or upstream body is left
 // running.
-func (r *Router) startStream(ctx context.Context, providerName string, streamer provider.StreamProvider, req provider.ChatRequest, timeout time.Duration, attempt int, fallback bool) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
+func (r *Router) startStream(ctx context.Context, providerName string, streamer provider.StreamProvider, req provider.ChatRequest, timeout time.Duration, attempt int, fallback bool, admission Admission) (<-chan provider.ChatResponseChunk, provider.ProviderMeta, error) {
 	attemptCtx, cancel := context.WithCancel(ctx)
 	var timedOut atomic.Bool
 	var firstByte *time.Timer
@@ -795,17 +806,23 @@ func (r *Router) startStream(ctx context.Context, providerName string, streamer 
 		go drainChunks(source)
 		return fail(span, meta, first.Err)
 	}
-	finishProviderSpan(span, meta, nil)
-
 	out := make(chan provider.ChatResponseChunk)
-	go relayStream(ctx, cancel, source, first, out, timeout)
+	go relayStream(ctx, cancel, source, first, out, timeout, func(err error) {
+		if err == nil {
+			admission.Success()
+		} else {
+			r.recordAttemptFailure(ctx, admission, err)
+		}
+		finishProviderSpan(span, meta, err)
+	})
 	return out, meta, nil
 }
 
 // relayStream forwards chunks from source to out until source closes, the
 // request context ends, or the stream stays idle for longer than idle. It
-// always cancels the attempt context and closes out when it returns.
-func relayStream(ctx context.Context, cancel context.CancelFunc, source <-chan provider.ChatResponseChunk, first provider.ChatResponseChunk, out chan<- provider.ChatResponseChunk, idle time.Duration) {
+// reports the terminal outcome before handing it to the consumer, which may
+// cancel the request as soon as it sees an error.
+func relayStream(ctx context.Context, cancel context.CancelFunc, source <-chan provider.ChatResponseChunk, first provider.ChatResponseChunk, out chan<- provider.ChatResponseChunk, idle time.Duration, finish func(error)) {
 	sourceClosed := false
 	defer func() {
 		cancel()
@@ -825,8 +842,9 @@ func relayStream(ctx context.Context, cancel context.CancelFunc, source <-chan p
 			return false
 		}
 	}
-	sendFinal := func(err error) {
-		final := provider.ChatResponseChunk{Err: err}
+	sendFinal := func(final provider.ChatResponseChunk) {
+		finish(final.Err)
+		cancel()
 		if ctx.Err() == nil {
 			send(final)
 			return
@@ -838,9 +856,19 @@ func relayStream(ctx context.Context, cancel context.CancelFunc, source <-chan p
 		case <-grace.C:
 		}
 	}
+	forward := func(chunk provider.ChatResponseChunk) bool {
+		if chunk.Err != nil {
+			sendFinal(chunk)
+			return false
+		}
+		if !send(chunk) {
+			sendFinal(provider.ChatResponseChunk{Err: ctx.Err()})
+			return false
+		}
+		return true
+	}
 
-	if !send(first) {
-		sendFinal(ctx.Err())
+	if !forward(first) {
 		return
 	}
 	var idleC <-chan time.Time
@@ -855,20 +883,26 @@ func relayStream(ctx context.Context, cancel context.CancelFunc, source <-chan p
 		case chunk, ok := <-source:
 			if !ok {
 				sourceClosed = true
+				if err := ctx.Err(); err != nil {
+					sendFinal(provider.ChatResponseChunk{Err: err})
+				} else {
+					finish(nil)
+				}
 				return
 			}
+			if !forward(chunk) {
+				return
+			}
+			// Start waiting for the next provider chunk after this one
+			// is delivered. A slow consumer is not an upstream stall.
 			if idleTimer != nil {
 				idleTimer.Reset(idle)
 			}
-			if !send(chunk) {
-				sendFinal(ctx.Err())
-				return
-			}
 		case <-ctx.Done():
-			sendFinal(ctx.Err())
+			sendFinal(provider.ChatResponseChunk{Err: ctx.Err()})
 			return
 		case <-idleC:
-			sendFinal(fmt.Errorf("%w after %s", errStreamIdleTimeout, idle))
+			sendFinal(provider.ChatResponseChunk{Err: fmt.Errorf("%w after %s", errStreamIdleTimeout, idle)})
 			return
 		}
 	}
@@ -1261,13 +1295,6 @@ func routeTimeout(timeout string) time.Duration {
 		return 0
 	}
 	return duration
-}
-
-func retryBackoff(value string, attempt int) time.Duration {
-	if duration, err := time.ParseDuration(strings.TrimSpace(value)); err == nil && duration > 0 {
-		return duration * time.Duration(attempt+1)
-	}
-	return time.Duration(attempt+1) * 200 * time.Millisecond
 }
 
 func waitForRetry(ctx context.Context, delay time.Duration) error {

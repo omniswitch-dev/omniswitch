@@ -367,6 +367,25 @@ type RateLimitBackend interface {
 	Allow(ctx context.Context, key string, limit int, interval time.Duration) (allowed bool, retryAfter time.Duration, err error)
 }
 
+type rateLimitDecision struct {
+	allowed    bool
+	retryAfter time.Duration
+	remaining  int
+	resetAfter time.Duration
+}
+
+// Built-in backends return quota usage from the same operation that admits or
+// rejects a request. Other backends may continue to implement Allow alone.
+type rateLimitDecisionBackend interface {
+	rateLimitDecision(ctx context.Context, key string, limit int, interval time.Duration) (rateLimitDecision, error)
+}
+
+const (
+	rateLimitRequestsHeader  = "X-RateLimit-Limit-Requests"
+	rateLimitRemainingHeader = "X-RateLimit-Remaining-Requests"
+	rateLimitResetHeader     = "X-RateLimit-Reset-Requests"
+)
+
 // RateLimiter applies per-key limits using a local or distributed backend.
 type RateLimiter struct {
 	backend  RateLimitBackend
@@ -399,7 +418,7 @@ func (rl *RateLimiter) Wrap(next http.Handler) http.Handler {
 			}
 		}
 
-		allowed, retryAfter, err := rl.backend.Allow(r.Context(), key, limit, rl.interval)
+		decision, hasUsage, err := rl.check(r.Context(), key, limit)
 		if err != nil {
 			if rl.failOpen {
 				log.Printf("rate limit backend failure (allowing request): %v", err)
@@ -409,10 +428,15 @@ func (rl *RateLimiter) Wrap(next http.Handler) http.Handler {
 			writeError(w, http.StatusServiceUnavailable, "rate limit backend unavailable")
 			return
 		}
-		if !allowed {
-			if retryAfter > 0 {
-				seconds := int64(retryAfter / time.Second)
-				if retryAfter%time.Second != 0 {
+		if hasUsage {
+			w.Header().Set(rateLimitRequestsHeader, strconv.Itoa(limit))
+			w.Header().Set(rateLimitRemainingHeader, strconv.Itoa(decision.remaining))
+			w.Header().Set(rateLimitResetHeader, decision.resetAfter.Truncate(time.Millisecond).String())
+		}
+		if !decision.allowed {
+			if decision.retryAfter > 0 || hasUsage {
+				seconds := int64(decision.retryAfter / time.Second)
+				if decision.retryAfter%time.Second != 0 {
 					seconds++
 				}
 				w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
@@ -422,6 +446,15 @@ func (rl *RateLimiter) Wrap(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (rl *RateLimiter) check(ctx context.Context, key string, limit int) (rateLimitDecision, bool, error) {
+	if backend, ok := rl.backend.(rateLimitDecisionBackend); ok {
+		decision, err := backend.rateLimitDecision(ctx, key, limit, rl.interval)
+		return decision, limit > 0 && rl.interval > 0, err
+	}
+	allowed, retryAfter, err := rl.backend.Allow(ctx, key, limit, rl.interval)
+	return rateLimitDecision{allowed: allowed, retryAfter: retryAfter}, false, err
 }
 
 func remoteHost(remoteAddr string) string {
@@ -443,7 +476,12 @@ func newLocalRateLimitBackend() *localRateLimitBackend {
 	return &localRateLimitBackend{windows: make(map[string][]time.Time), now: time.Now}
 }
 
-func (backend *localRateLimitBackend) Allow(_ context.Context, key string, limit int, interval time.Duration) (bool, time.Duration, error) {
+func (backend *localRateLimitBackend) Allow(ctx context.Context, key string, limit int, interval time.Duration) (bool, time.Duration, error) {
+	decision, err := backend.rateLimitDecision(ctx, key, limit, interval)
+	return decision.allowed, decision.retryAfter, err
+}
+
+func (backend *localRateLimitBackend) rateLimitDecision(_ context.Context, key string, limit int, interval time.Duration) (rateLimitDecision, error) {
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
 
@@ -464,6 +502,7 @@ func (backend *localRateLimitBackend) Allow(_ context.Context, key string, limit
 			backend.windows[key] = valid
 		}
 		retryAfter := interval
+		resetAfter := interval
 		if len(valid) > 0 {
 			lastToExpire := 0
 			if limit > 0 {
@@ -471,12 +510,13 @@ func (backend *localRateLimitBackend) Allow(_ context.Context, key string, limit
 				lastToExpire = len(valid) - limit
 			}
 			retryAfter = valid[lastToExpire].Add(interval).Sub(now)
+			resetAfter = valid[len(valid)-1].Add(interval).Sub(now)
 		}
-		return false, retryAfter, nil
+		return rateLimitDecision{retryAfter: retryAfter, resetAfter: resetAfter}, nil
 	}
 
 	backend.windows[key] = append(valid, now)
-	return true, 0, nil
+	return rateLimitDecision{allowed: true, remaining: limit - len(valid) - 1, resetAfter: interval}, nil
 }
 
 // sweepLocked drops keys whose newest request is older than the window, at
@@ -577,6 +617,7 @@ func CORSMiddlewareWithOrigins(origins []string, next http.Handler) http.Handler
 		if allowAny || origin != "" {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, x-omniswitch-provider, x-omniswitch-trace-id, x-omniswitch-session-id")
+			w.Header().Set("Access-Control-Expose-Headers", "Retry-After, "+rateLimitRequestsHeader+", "+rateLimitRemainingHeader+", "+rateLimitResetHeader)
 		}
 		if r.Method == http.MethodOptions {
 			if !allowAny {

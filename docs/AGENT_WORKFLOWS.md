@@ -59,6 +59,8 @@ history = [{"role": "user", "content": "Check the service status."}]
 response = client.responses.create(
     model=model, input=history, tools=tools, tool_choice="required", store=False,
 )
+if response.status != "completed":
+    raise RuntimeError(f"Tool response ended with status {response.status}")
 history.extend(response.output)
 for call in response.output:
     if call.type == "function_call":
@@ -79,16 +81,25 @@ print(answer.output_text)
 Always send full history, including returned calls and their matching results.
 `previous_response_id` and stored/background responses are not supported.
 
-For streaming text, normal SDK stream helpers can collect the final output:
+For streaming text, read the terminal event to check the final status:
 
 ```python
-with client.responses.stream(model=model, input="Say hello.", store=False) as stream:
+with client.responses.create(model=model, input="Say hello.", store=False, stream=True) as stream:
     for event in stream:
         if event.type == "response.output_text.delta":
             print(event.delta, end="", flush=True)
-    final = stream.get_final_response()
-print("\nFinal:", final.output_text)
+        elif event.type in {"response.completed", "response.incomplete", "response.failed"}:
+            print("\nFinal status:", event.response.status)
+            break
+    else:
+        raise RuntimeError("Response stream ended before a terminal event")
 ```
+
+When a provider stops at the output token limit or filters the result, OmniSwitch
+returns `status: "incomplete"` with `incomplete_details.reason` set to
+`max_output_tokens` or `content_filter`. The stream ends with a
+`response.incomplete` event. Inspect the final status before using partial text,
+and require a completed response before acting on function calls.
 
 `text.format` supports `text`, `json_object`, and `json_schema`. Enforcement is
 provided by the selected upstream; unsupported native-adapter controls return

@@ -2,6 +2,24 @@
 
 OmniSwitch exposes OpenAI-compatible inference endpoints and OmniSwitch management endpoints.
 
+## Request quota headers
+
+When the gateway's local or Redis rate limiter makes a quota decision, the
+response includes a snapshot of the caller's allowance based on its key, or
+its IP address when the request has no key identity.
+
+| Response header | Meaning |
+|---|---|
+| `x-ratelimit-limit-requests` | The effective request limit for the quota window, including per-key overrides. |
+| `x-ratelimit-remaining-requests` | Requests left in the current window after the quota decision. |
+| `x-ratelimit-reset-requests` | Duration until the full allowance is restored if no new requests are admitted, for example `1.5s`. |
+| `Retry-After` | On a gateway quota rejection (`429`), the seconds until a request can be admitted, rounded up. |
+
+The local sliding window restores slots individually, so a caller may retry
+before the full quota resets. Redis restores the allowance at its next fixed
+window boundary. These headers describe the gateway request quota independent
+of upstream provider limits or token budgets.
+
 ## OpenAI-Compatible Gateway
 
 ### `POST /v1/chat/completions`

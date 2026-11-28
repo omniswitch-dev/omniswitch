@@ -177,19 +177,21 @@ func routeSummaries(routes map[string]router.Route) []map[string]any {
 	for _, name := range names {
 		route := routes[name]
 		summaries = append(summaries, map[string]any{
-			"model":            name,
-			"provider":         route.Provider,
-			"fallbacks":        append([]string(nil), route.Fallbacks...),
-			"fallback_targets": append([]router.FallbackTarget(nil), route.FallbackTargets...),
-			"max_retries":      route.MaxRetries,
-			"retry_backoff":    route.RetryBackoff,
-			"retry_codes":      append([]int(nil), route.RetryCodes...),
-			"timeout":          route.Timeout,
-			"shadow_provider":  route.ShadowProvider,
-			"default_params":   cloneAnyMap(route.DefaultParams),
-			"override_params":  cloneAnyMap(route.OverrideParams),
-			"drop_params":      append([]string(nil), route.DropParams...),
-			"variants":         append([]router.Variant(nil), route.Variants...),
+			"model":              name,
+			"provider":           route.Provider,
+			"fallbacks":          append([]string(nil), route.Fallbacks...),
+			"fallback_targets":   append([]router.FallbackTarget(nil), route.FallbackTargets...),
+			"fallback_codes":     append([]int(nil), route.FallbackCodes...),
+			"max_retries":        route.MaxRetries,
+			"retry_backoff":      route.RetryBackoff,
+			"retry_backoff_mode": route.RetryBackoffMode,
+			"retry_codes":        append([]int(nil), route.RetryCodes...),
+			"timeout":            route.Timeout,
+			"shadow_provider":    route.ShadowProvider,
+			"default_params":     cloneAnyMap(route.DefaultParams),
+			"override_params":    cloneAnyMap(route.OverrideParams),
+			"drop_params":        append([]string(nil), route.DropParams...),
+			"variants":           append([]router.Variant(nil), route.Variants...),
 		})
 	}
 	return summaries

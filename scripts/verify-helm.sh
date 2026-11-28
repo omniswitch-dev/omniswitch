@@ -18,10 +18,12 @@ helm lint "$CHART"
 helm template test "$CHART" > "$DIRECTORY/defaults.yaml"
 grep -q '^kind: PersistentVolumeClaim$' "$DIRECTORY/defaults.yaml"
 grep -q '^kind: ServiceAccount$' "$DIRECTORY/defaults.yaml"
+grep -q '^    type: Recreate$' "$DIRECTORY/defaults.yaml"
+grep -q '^    rollingUpdate: null$' "$DIRECTORY/defaults.yaml"
 assert_absent 'name: OMNISWITCH_DATABASE_URL' "$DIRECTORY/defaults.yaml"
 assert_absent 'prometheus.io/scrape:' "$DIRECTORY/defaults.yaml"
 grep -q 'startupProbe:' "$DIRECTORY/defaults.yaml"
-echo "OK (a) defaults: single-replica SQLite, startup probe, private metrics"
+echo "OK (a) defaults: single-replica SQLite, Recreate upgrades, startup probe, private metrics"
 
 helm template test "$CHART" \
   --set-string 'database.url=postgres://omniswitch:ci-placeholder@postgres:5432/omniswitch?sslmode=require' \
@@ -30,6 +32,7 @@ assert_absent '^kind: PersistentVolumeClaim$' "$DIRECTORY/postgres.yaml"
 assert_absent 'persistentVolumeClaim:' "$DIRECTORY/postgres.yaml"
 grep -q '^kind: PodDisruptionBudget$' "$DIRECTORY/postgres.yaml"
 grep -q 'replicas: 3' "$DIRECTORY/postgres.yaml"
+grep -q '^    type: RollingUpdate$' "$DIRECTORY/postgres.yaml"
 grep -A 5 'name: OMNISWITCH_DATABASE_URL' "$DIRECTORY/postgres.yaml" | grep -q 'secretKeyRef:'
 grep -A 5 'name: OMNISWITCH_DATABASE_URL' "$DIRECTORY/postgres.yaml" | grep -q 'name: test-omniswitch-database'
 grep -A 5 'name: OMNISWITCH_DATABASE_URL' "$DIRECTORY/postgres.yaml" | grep -q 'key: database-url'
@@ -71,6 +74,7 @@ helm template test "$CHART" --set persistence.enabled=false \
   --set serviceAccount.create=false --set startupProbe=null \
   --set readinessProbe.periodSeconds=7 > "$DIRECTORY/ephemeral.yaml"
 grep -q 'emptyDir: {}' "$DIRECTORY/ephemeral.yaml"
+grep -q '^    type: RollingUpdate$' "$DIRECTORY/ephemeral.yaml"
 grep -q 'serviceAccountName: default' "$DIRECTORY/ephemeral.yaml"
 assert_absent 'startupProbe:' "$DIRECTORY/ephemeral.yaml"
 grep -q 'periodSeconds: 7' "$DIRECTORY/ephemeral.yaml"

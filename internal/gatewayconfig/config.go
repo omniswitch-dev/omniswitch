@@ -605,9 +605,19 @@ func Validate(cfg Config) error {
 				return fmt.Errorf("route %q retry_backoff must be a positive duration", model)
 			}
 		}
+		switch route.RetryBackoffMode {
+		case "", router.BackoffConstant, router.BackoffLinear, router.BackoffExponential:
+		default:
+			return fmt.Errorf("route %q retry_backoff_mode must be constant, linear, or exponential", model)
+		}
 		for _, code := range route.RetryCodes {
 			if code < 100 || code > 599 {
 				return fmt.Errorf("route %q retry_codes must contain HTTP status codes", model)
+			}
+		}
+		for _, code := range route.FallbackCodes {
+			if code < 400 || code > 599 {
+				return fmt.Errorf("route %q fallback_codes must contain HTTP error statuses (400–599)", model)
 			}
 		}
 		if strings.TrimSpace(route.Provider) == "" && len(route.Variants) == 0 {

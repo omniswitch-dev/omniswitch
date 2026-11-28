@@ -148,6 +148,28 @@ func TestValidateRejectsInvalidRoute(t *testing.T) {
 	}
 }
 
+func TestValidateRouteRetryAndFallbackOptions(t *testing.T) {
+	cfg, err := Parse([]byte(`routes: {logical: {provider: openai, retry_backoff_mode: exponential, fallback_codes: [429, 503]}}`), ".yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := cfg.Routes["logical"]
+	if route.RetryBackoffMode != "exponential" || len(route.FallbackCodes) != 2 || route.FallbackCodes[0] != 429 || route.FallbackCodes[1] != 503 {
+		t.Fatalf("parsed route = %+v", route)
+	}
+	for _, tc := range []struct{ setting, field string }{
+		{"retry_backoff_mode: arbitrary", "retry_backoff_mode"},
+		{"fallback_codes: [200]", "fallback_codes"},
+		{"fallback_codes: [600]", "fallback_codes"},
+	} {
+		input := "routes: {logical: {provider: openai, " + tc.setting + "}}"
+		_, err := Parse([]byte(input), ".yaml")
+		if err == nil || !strings.Contains(err.Error(), tc.field) {
+			t.Errorf("Parse(%q) error = %v, want %s validation", input, err, tc.field)
+		}
+	}
+}
+
 func TestValidateRejectsInvalidCacheThreshold(t *testing.T) {
 	_, err := Parse([]byte(`gateway: {cache_threshold: 1.5}`), ".yaml")
 	if err == nil || !strings.Contains(err.Error(), "cache_threshold") {

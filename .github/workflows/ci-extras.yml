@@ -122,6 +122,9 @@ jobs:
         run: |
           kubectl kustomize deploy/kubernetes > "$RUNNER_TEMP/kubernetes-default.yaml"
           kubectl kustomize deploy/kubernetes-postgres > "$RUNNER_TEMP/kubernetes-postgres.yaml"
+          grep -q '^    type: Recreate$' "$RUNNER_TEMP/kubernetes-default.yaml"
+          grep -q '^    rollingUpdate: null$' "$RUNNER_TEMP/kubernetes-default.yaml"
+          grep -q '^    type: RollingUpdate$' "$RUNNER_TEMP/kubernetes-postgres.yaml"
           # Redis keeps its own PVC; only the gateway's SQLite PVC is removed.
           if grep -q 'name: omniswitch-data$' "$RUNNER_TEMP/kubernetes-postgres.yaml"; then
             echo "Postgres overlay must not render the gateway SQLite PVC" >&2

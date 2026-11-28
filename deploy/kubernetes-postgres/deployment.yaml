@@ -5,6 +5,9 @@ metadata:
   namespace: omniswitch
 spec:
   replicas: 3
+  strategy:
+    $patch: replace
+    type: RollingUpdate
   template:
     spec:
       containers:

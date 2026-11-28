@@ -99,6 +99,9 @@ an overlay. Keep `replicas: 1` while using the bundled SQLite control-plane
 store. Redis lets multiple gateway pods share request quotas, but API keys,
 logs, prompts, budgets, and cache entries remain on the mounted SQLite volume
 until OmniSwitch is connected to a shared database or external control plane.
+The deployment uses `Recreate` so an upgrade stops the old gateway pod before
+starting its replacement on the same PVC. The gateway is unavailable until the
+new pod is ready.
 
 For a shared Postgres database, use the example overlay:
 
@@ -109,12 +112,13 @@ kubectl apply -k deploy/kubernetes-postgres
 ```
 
 The overlay reads `OMNISWITCH_DATABASE_URL` from the `database-url` key in
-`omniswitch-database`, removes the SQLite PVC and `/data` mount, and uses three
-replicas with the base Redis service. It does not deploy Postgres or migrate
-existing SQLite data. The database Secret is an example only; supply your own
-through a secret manager. Mounted `/data` directories must be writable by
-uid/gid **65532**; pre-provision host paths with that ownership. `fsGroup: 65532`
-handles volume ownership only when the storage driver supports it.
+`omniswitch-database`, removes the SQLite PVC and `/data` mount, and uses a
+rolling update strategy with three replicas and the base Redis service. Supply
+Postgres separately and replace the example database Secret through a secret
+manager. Existing SQLite data requires a separate migration.
+Mounted `/data` directories must be writable by uid/gid **65532**. Pre-provision
+host paths with that ownership. `fsGroup: 65532` handles volume ownership when
+the storage driver supports it.
 
 The [Helm chart](../deploy/helm/omniswitch/README.md) provides database Secrets,
 replica validation, configurable startup/readiness/liveness probes, an optional

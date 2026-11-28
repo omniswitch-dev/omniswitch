@@ -61,10 +61,14 @@ observability:
 
 ## Database and replicas
 
-Defaults run one gateway replica with SQLite on a 10 GiB PVC. More than one
-replica requires a shared **Postgres** database: rendering fails unless
-`database.url` or `database.existingSecret` is set. The chart does not provision
-Postgres. Use exactly one of these settings:
+Defaults run one gateway replica with SQLite on a 10 GiB PVC. Persistent SQLite
+uses `Recreate` to stop the old pod before the replacement starts on the same
+PVC. Upgrades leave the gateway unavailable until the replacement is ready.
+Postgres and ephemeral SQLite (`persistence.enabled=false`) use `RollingUpdate`.
+Each new ephemeral SQLite pod starts with an empty database.
+
+More than one replica requires a shared **Postgres** database. Supply the
+connection through either `database.url` or `database.existingSecret`:
 
 ```yaml
 database:

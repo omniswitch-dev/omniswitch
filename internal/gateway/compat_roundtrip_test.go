@@ -144,14 +144,16 @@ func TestResponsesReportsIncompleteGeneration(t *testing.T) {
 		OutputDetails map[string]int `json:"output_tokens_details"`
 	}
 	for _, tc := range []struct {
+		name         string
 		finishReason string
 		wantReason   string
 		withTool     bool
 	}{
-		{finishReason: "length", wantReason: "max_output_tokens", withTool: true},
-		{finishReason: "content_filter", wantReason: "content_filter"},
+		{name: "length with tool", finishReason: "length", wantReason: "max_output_tokens", withTool: true},
+		{name: "content filter", finishReason: "content_filter", wantReason: "content_filter"},
+		{name: "content filter with tool", finishReason: "content_filter", wantReason: "content_filter", withTool: true},
 	} {
-		t.Run(tc.finishReason, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			const partialText = "Partial result."
 			const partialArgs = `{"city":`
 			usage := provider.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
@@ -247,7 +249,7 @@ func TestResponsesReportsIncompleteGeneration(t *testing.T) {
 						Usage responseUsage `json:"usage"`
 					}
 					if err := json.Unmarshal(raw, &response); err != nil || response.Status != "incomplete" ||
-						response.Incomplete.Reason != tc.wantReason || response.Usage.TotalTokens != usage.TotalTokens {
+						response.Incomplete.Reason != tc.wantReason {
 						t.Fatalf("unexpected incomplete response: %s / %v", raw, err)
 					}
 					checkUsage := func(got *responseUsage) {
