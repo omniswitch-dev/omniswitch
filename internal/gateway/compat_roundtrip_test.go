@@ -73,10 +73,13 @@ func TestCompatibilityToolRoundTrip(t *testing.T) {
 				if req := <-requests; len(req.Tools) != 1 || req.Tools[0].Function.Name != "weather" || req.Tools[0].Function.Strict == nil || !*req.Tools[0].Function.Strict {
 					t.Fatalf("lost tool definition: %+v", req.Tools)
 				}
+				wantToolContent := "Sunny"
 				if api == "responses" {
 					var output []any
 					_ = json.Unmarshal(response["output"], &output)
-					body["input"] = append(append([]any{map[string]any{"role": "user", "content": "Weather?"}}, output...), map[string]any{"type": "function_call_output", "call_id": "call_weather", "output": "Sunny"})
+					parts := []map[string]string{{"type": "input_text", "text": "Sunny"}, {"type": "input_text", "text": "22°C"}}
+					body["input"] = append(append([]any{map[string]any{"role": "user", "content": "Weather?"}}, output...), map[string]any{"type": "function_call_output", "call_id": "call_weather", "output": parts})
+					wantToolContent = "Sunny\n22°C"
 				} else {
 					if string(response["stop_reason"]) != `"tool_use"` {
 						t.Fatalf("tool turn: %s", first.Body)
@@ -89,11 +92,46 @@ func TestCompatibilityToolRoundTrip(t *testing.T) {
 					t.Fatalf("missing final answer: %s", second.Body)
 				}
 				req := <-requests
-				if len(req.Messages) != 3 || len(req.Messages[1].ToolCalls) != 1 || req.Messages[1].ToolCalls[0].ID != "call_weather" || req.Messages[2].Role != "tool" || req.Messages[2].ToolCallID != "call_weather" || req.Messages[2].Content != "Sunny" {
+				if len(req.Messages) != 3 || len(req.Messages[1].ToolCalls) != 1 || req.Messages[1].ToolCalls[0].ID != "call_weather" || req.Messages[2].Role != "tool" || req.Messages[2].ToolCallID != "call_weather" || req.Messages[2].Content != wantToolContent {
 					t.Fatalf("lost tool history: %+v", req.Messages)
 				}
 			})
 		}
+	}
+}
+
+func TestMessagesPreservesRefusalStopReason(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%v", stream), func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if stream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					for _, chunk := range []provider.ChatResponseChunk{textDelta("I cannot answer."), finishDelta("content_filter")} {
+						raw, _ := json.Marshal(chunk)
+						fmt.Fprintf(w, "data: %s\n\n", raw)
+					}
+					fmt.Fprint(w, "data: [DONE]\n\n")
+					return
+				}
+				_ = json.NewEncoder(w).Encode(provider.ChatResponse{
+					ID: "chat_refusal", Model: "test-model", Choices: []provider.Choice{{
+						Message: provider.Message{Role: "assistant", Content: "I cannot answer."}, FinishReason: "content_filter",
+					}},
+				})
+			}))
+			defer upstream.Close()
+			registry := provider.NewRegistry()
+			registry.Register(provider.NewCustom("test", upstream.URL, "test-key", provider.WithCustomModels([]string{"test-model"})))
+			h := New(registry, router.New(registry), newGatewayTestStore(t), nil)
+			body := fmt.Sprintf(`{"model":"test-model","max_tokens":30,"messages":[{"role":"user","content":"Can you answer?"}],"stream":%v}`, stream)
+			rec := doRequest(h.Messages, "/v1/messages", body, nil)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"stop_reason":"refusal"`) || !strings.Contains(rec.Body.String(), "I cannot answer.") {
+				t.Fatalf("missing refusal stop reason or text: %d / %s", rec.Code, rec.Body)
+			}
+			if stream && (!strings.Contains(rec.Body.String(), "event: message_delta\n") || !strings.Contains(rec.Body.String(), "event: message_stop\n")) {
+				t.Fatalf("missing terminal SSE events: %s", rec.Body)
+			}
+		})
 	}
 }
 
@@ -261,6 +299,8 @@ func TestCompatibilityRejectsUnsupportedOrMalformedInputBeforeDispatch(t *testin
 		{"responses", `"input":[{"type":"function_call_output","call_id":"missing","output":"x"}]`},
 		{"responses", `"input":[{"type":"function_call","call_id":"a","name":"f","arguments":"[]"}]`},
 		{"responses", `"input":[{"type":"function_call","call_id":"a","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"a","output":null}]`},
+		{"responses", `"input":[{"type":"function_call","call_id":"a","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"a","output":[{"type":"input_text","text":"x"},{"type":"input_image","image_url":"https://example.com/result.png"}]}]`},
+		{"responses", `"input":[{"type":"function_call","call_id":"a","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"a","output":[{"type":"input_text"}]}]`},
 		{"messages", `"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"missing","content":"x"}]}]`},
 		{"messages", `"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"f","input":null}]}]`},
 		{"messages", `"messages":[{"role":"user","content":[{"type":"thinking","thinking":"secret"}]}]`},
@@ -304,7 +344,7 @@ func TestCompatibleToolResultsStillPassInputGuardrails(t *testing.T) {
 		fn   http.HandlerFunc
 		body string
 	}{
-		{h.Responses, `{"model":"support","input":[{"type":"function_call","call_id":"a","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"a","output":"blocked-tool-output"}]}`},
+		{h.Responses, `{"model":"support","input":[{"type":"function_call","call_id":"a","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"a","output":[{"type":"input_text","text":"blocked-tool-output"}]}]}`},
 		{h.Messages, `{"model":"support","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"blocked-tool-output"}]}]}`},
 	} {
 		rec := doRequest(tc.fn, "/v1/test", tc.body, nil)

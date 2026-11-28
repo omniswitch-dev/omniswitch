@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/omniswitch-dev/omniswitch/internal/gatewayconfig"
 	"github.com/omniswitch-dev/omniswitch/internal/store"
+	"github.com/omniswitch-dev/omniswitch/internal/telemetry"
 )
 
 //go:embed static
@@ -30,12 +32,18 @@ type Handler struct {
 	onConfigChange func(refs ...string)
 	// metricsPublic leaves /metrics open to tenant-scoped callers
 	// (OMNISWITCH_METRICS_PUBLIC).
-	metricsPublic bool
+	metricsPublic      bool
+	streamFirstContent atomic.Pointer[telemetry.StreamFirstContentHistogram]
 }
 
 // New creates a new dashboard handler.
 func New(st *store.Store) *Handler {
 	return &Handler{store: st}
+}
+
+// SetStreamFirstContentHistogram exposes the gateway's process histogram.
+func (h *Handler) SetStreamFirstContentHistogram(histogram *telemetry.StreamFirstContentHistogram) {
+	h.streamFirstContent.Store(histogram)
 }
 
 func (h *Handler) SetConfigPath(path string) {
@@ -474,6 +482,9 @@ func (h *Handler) prometheus(w http.ResponseWriter, r *http.Request) {
 	fprintf("omniswitch_tokens_total %d\n", metrics.TotalTokens)
 	fprintf("omniswitch_cost_usd_total %.6f\n", metrics.TotalCost)
 	fprintf("omniswitch_request_latency_ms_average %.3f\n", metrics.AvgLatencyMs)
+	if histogram := h.streamFirstContent.Load(); histogram != nil {
+		_, _ = w.Write(histogram.AppendPrometheus(nil))
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {

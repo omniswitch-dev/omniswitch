@@ -625,79 +625,75 @@ func (r *Router) ExecuteStream(ctx context.Context, req provider.ChatRequest, pr
 		return nil, provider.ProviderMeta{}, err
 	}
 	timeout := routeTimeout(route.Timeout)
+	attempts := 1
+	if hasRoute {
+		attempts += route.MaxRetries
+	}
 	var lastErr error
 	for _, target := range targets {
 		prov := target.provider
+		streamer, nativeStream := prov.(provider.StreamProvider)
 		req.Model = target.model
 		admission, allowed := r.allowProvider(prov.Name())
 		if !allowed {
 			lastErr = fmt.Errorf("provider %q circuit is open", prov.Name())
-			_, nativeStream := prov.(provider.StreamProvider)
 			traceSkippedProvider(ctx, prov.Name(), req.Model, 0, target.fallback, nativeStream, lastErr)
 			continue
 		}
 
-		if streamer, ok := prov.(provider.StreamProvider); ok {
-			attempts := 1
-			if hasRoute {
-				attempts += route.MaxRetries
+		for attempt := 0; attempt < attempts; attempt++ {
+			if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
+				traceSkippedProvider(ctx, prov.Name(), req.Model, attempt, target.fallback, nativeStream, lastErr)
+				break
 			}
-			for attempt := 0; attempt < attempts; attempt++ {
-				if attempt > 0 && !r.reacquire(prov.Name(), &admission, &lastErr) {
-					traceSkippedProvider(ctx, prov.Name(), req.Model, attempt, target.fallback, true, lastErr)
-					break
-				}
-				chunks, meta, err := r.startStream(ctx, prov.Name(), streamer, req, timeout, attempt, target.fallback)
+			var chunks <-chan provider.ChatResponseChunk
+			var meta provider.ProviderMeta
+			var err error
+			if nativeStream {
+				chunks, meta, err = r.startStream(ctx, prov.Name(), streamer, req, timeout, attempt, target.fallback)
+			} else {
+				// These providers return a complete response before we can stream
+				// anything to the client, so the same retry rules apply.
+				callCtx, cancel := withRouteTimeout(ctx, route.Timeout)
+				callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, attempt, target.fallback, false)
+				var resp provider.ChatResponse
+				resp, meta, err = prov.ChatCompletion(callCtx, req)
+				cancel()
 				if err == nil {
-					admission.Success()
-					r.recordLatency(prov.Name(), meta.Latency)
-					meta.Retries = attempt
-					meta.Fallback = target.fallback
 					if meta.Model == "" {
 						meta.Model = req.Model
 					}
-					return chunks, meta, nil
+					chunks = provider.StreamFromResponse(ctx, resp)
 				}
-				r.recordAttemptFailure(ctx, admission, err)
-				lastErr = err
-				if ctx.Err() != nil {
-					return nil, meta, ctx.Err()
+				finishProviderSpan(span, meta, err)
+			}
+			if err == nil {
+				admission.Success()
+				r.recordLatency(prov.Name(), meta.Latency)
+				meta.Retries = attempt
+				meta.Fallback = target.fallback
+				if meta.Model == "" {
+					meta.Model = req.Model
 				}
-				if !isRetryable(err, route.RetryCodes) {
+				return chunks, meta, nil
+			}
+			r.recordAttemptFailure(ctx, admission, err)
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, meta, ctx.Err()
+			}
+			if !isRetryable(err, route.RetryCodes) {
+				break
+			}
+			if attempt < attempts-1 {
+				delay, ok := retryWait(route.RetryBackoff, attempt, err)
+				if !ok {
 					break
 				}
-				if attempt < attempts-1 {
-					delay, ok := retryWait(route.RetryBackoff, attempt, err)
-					if !ok {
-						break
-					}
-					if err := waitForRetry(ctx, delay); err != nil {
-						return nil, meta, err
-					}
+				if err := waitForRetry(ctx, delay); err != nil {
+					return nil, meta, err
 				}
 			}
-			continue
-		}
-
-		callCtx, cancel := withRouteTimeout(ctx, route.Timeout)
-		callCtx, span := startProviderSpan(callCtx, prov.Name(), req.Model, 0, target.fallback, false)
-		resp, meta, err := prov.ChatCompletion(callCtx, req)
-		cancel()
-		if err == nil {
-			admission.Success()
-			r.recordLatency(prov.Name(), meta.Latency)
-			meta.Fallback = target.fallback
-			if meta.Model == "" {
-				meta.Model = req.Model
-			}
-			finishProviderSpan(span, meta, nil)
-			return provider.StreamFromResponse(ctx, resp), meta, nil
-		}
-		finishProviderSpan(span, meta, err)
-		r.recordAttemptFailure(ctx, admission, err)
-		lastErr = err
-		if ctx.Err() != nil {
-			return nil, meta, ctx.Err()
 		}
 	}
 

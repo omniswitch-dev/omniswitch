@@ -27,6 +27,7 @@ import (
 	"github.com/omniswitch-dev/omniswitch/internal/provider"
 	"github.com/omniswitch-dev/omniswitch/internal/router"
 	"github.com/omniswitch-dev/omniswitch/internal/store"
+	"github.com/omniswitch-dev/omniswitch/internal/telemetry"
 )
 
 const (
@@ -84,7 +85,8 @@ type Handler struct {
 	shadowSlots   chan struct{}
 	shadowBreaker atomic.Pointer[router.CircuitBreaker]
 
-	budget *budgetState
+	budget             *budgetState
+	streamFirstContent atomic.Pointer[telemetry.StreamFirstContentHistogram]
 }
 
 // New creates a new gateway handler.
@@ -111,6 +113,11 @@ func New(registry *provider.Registry, rtr *router.Router, st *store.Store, gr *g
 		h.guardrails.Store(gr)
 	}
 	return h
+}
+
+// SetStreamFirstContentHistogram sets the process metrics sink for streaming.
+func (h *Handler) SetStreamFirstContentHistogram(histogram *telemetry.StreamFirstContentHistogram) {
+	h.streamFirstContent.Store(histogram)
 }
 
 // updateSettings publishes a modified copy of the current settings.
@@ -467,7 +474,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request, starte
 		w.Header().Set("x-omniswitch-session-id", sessionID)
 		w.Header().Set("x-omniswitch-cache", "HIT")
 		if req.Stream {
-			writeStream(w, ctx, started, meta.Provider, cachedResp, includeUsage)
+			h.writeStream(w, ctx, started, meta.Provider, cachedResp, includeUsage)
 			// The replay records its first content before the log is persisted.
 			h.logRequest(ctx, cachedLog)
 			return
@@ -871,7 +878,7 @@ func (h *Handler) streamProviderResponse(w http.ResponseWriter, ctx context.Cont
 			headersSent = true
 		}
 
-		sendChunk := streamChunkSender(w, flusher, ctx, sc.Started, meta.Provider)
+		sendChunk := h.streamChunkSender(w, flusher, ctx, sc.Started, meta.Provider)
 		result := consumeStream(ctx, sendChunk, chunks, sc, meta, bufferOutput)
 		aggregated = result.response
 		totals.add(result.cost, result.usage)
@@ -919,7 +926,7 @@ func (h *Handler) streamProviderResponse(w http.ResponseWriter, ctx context.Cont
 
 		setStreamHeaders(w, sc.TraceID, sc.SessionID)
 		if disp.Redacted {
-			writeStream(w, ctx, sc.Started, meta.Provider, aggregated, sc.IncludeUsage)
+			h.writeStream(w, ctx, sc.Started, meta.Provider, aggregated, sc.IncludeUsage)
 		} else {
 			w.WriteHeader(http.StatusOK)
 			for _, chunk := range result.buffered {
@@ -1558,7 +1565,7 @@ func asUnsupportedParameterError(err error) (*provider.UnsupportedParameterError
 // response) as an SSE stream. Every choice is replayed, content is split at
 // rune boundaries without touching whitespace, and the usage chunk is sent
 // only when the client asked for it.
-func writeStream(w http.ResponseWriter, ctx context.Context, started time.Time, providerName string, resp provider.ChatResponse, includeUsage bool) {
+func (h *Handler) writeStream(w http.ResponseWriter, ctx context.Context, started time.Time, providerName string, resp provider.ChatResponse, includeUsage bool) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming is not supported by this server")
@@ -1573,7 +1580,7 @@ func writeStream(w http.ResponseWriter, ctx context.Context, started time.Time, 
 	newChunk := func(choices []provider.ChunkChoice) provider.ChatResponseChunk {
 		return provider.ChatResponseChunk{ID: resp.ID, Object: "chat.completion.chunk", Created: created, Model: resp.Model, Choices: choices}
 	}
-	send := streamChunkSender(w, flusher, ctx, started, providerName)
+	send := h.streamChunkSender(w, flusher, ctx, started, providerName)
 
 	choices := resp.Choices
 	if len(choices) == 0 {

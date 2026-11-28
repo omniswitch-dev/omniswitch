@@ -153,6 +153,11 @@ func runServe() {
 	vaultHandler := vault.NewHandler(vaultManager)
 	dash := dashboard.New(st)
 	dash.SetConfigPath(settings.configPath)
+	if settings.prometheusEnabled {
+		firstContent := &telemetry.StreamFirstContentHistogram{}
+		gw.SetStreamFirstContentHistogram(firstContent)
+		dash.SetStreamFirstContentHistogram(firstContent)
+	}
 
 	var mcpHandler *mcpproxy.Handler
 	if settings.mcpEnabled {

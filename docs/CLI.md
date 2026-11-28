@@ -10,6 +10,7 @@ Usage:
 Commands:
   serve             Start the gateway server (default when no command is given)
   validate-config   Validate a gateway config file and exit (defaults to $OMNISWITCH_CONFIG)
+  import-litellm    Convert basic LiteLLM chat routes and ordered fallbacks to OmniSwitch YAML
   doctor            Check a running gateway's health, readiness, and model access
   version           Print version information
   help              Show this help text
@@ -19,9 +20,8 @@ Flags:
   -v, --version     Print version information
 ```
 
-None of `--help`, `--version`, or `validate-config` start the HTTP server or
-bind a port, so they are safe to run in scripts, health checks, or CI even
-while a gateway instance is already listening on the configured address.
+`--help`, `--version`, `validate-config`, and `import-litellm` can run while
+a gateway instance is already listening.
 
 ## `omniswitch serve`
 
@@ -56,6 +56,34 @@ omniswitch validate-config ./broken.yaml
 
 If no path is given, it falls back to `OMNISWITCH_CONFIG`. If neither is set,
 it prints a usage error and exits `2`.
+
+## `omniswitch import-litellm <config.yaml>`
+
+Convert a simple [LiteLLM proxy config](https://docs.litellm.ai/docs/proxy/configs)
+into validated OmniSwitch YAML. The importer prints only YAML to stdout and
+puts setup guidance or errors on stderr.
+
+```bash
+omniswitch import-litellm litellm.yaml > gateway.yaml
+omniswitch validate-config gateway.yaml
+```
+
+Each `model_list` alias must have one deployment with `litellm_params.model`
+set to `openai/<upstream model ID>` and an explicit OpenAI-compatible
+`api_base` such as `https://api.openai.com/v1`. For authenticated upstreams,
+set `api_key: os.environ/VARIABLE` in LiteLLM and export the referenced
+variable when serving OmniSwitch. The importer copies only the variable name.
+`router_settings.fallbacks` can provide an ordered list of backup aliases for
+each primary alias. Each backup must have its own deployment in `model_list`.
+
+The generated gateway binds to loopback with authentication enabled and caching
+off. Set `OMNISWITCH_BOOTSTRAP_API_KEY` before the first start. A LiteLLM
+`general_settings.master_key` environment reference is accepted, but you set
+the OmniSwitch key independently. The importer rejects literal credentials,
+other settings such as routing policies or retries, duplicate deployments,
+and chained fallbacks. Prepare a copy containing only these supported fields
+and configure the remaining behavior in OmniSwitch before serving traffic.
+Try the [local failover quickstart](FAILOVER_QUICKSTART.md) to verify a route.
 
 ## `omniswitch doctor`
 

@@ -339,9 +339,9 @@ func responseInputMessages(raw json.RawMessage) ([]provider.Message, error) {
 			if !exists || resolved {
 				return nil, fmt.Errorf("function_call_output requires an unresolved call_id from the input history")
 			}
-			var output string
-			if err := json.Unmarshal(item.Output, &output); err != nil || string(item.Output) == "null" {
-				return nil, fmt.Errorf("function_call_output output must be a string")
+			output, err := responsesToolOutput(item.Output)
+			if err != nil {
+				return nil, err
 			}
 			calls[item.CallID] = true
 			messages = append(messages, provider.Message{Role: "tool", ToolCallID: item.CallID, Content: output})
@@ -357,6 +357,31 @@ func responseInputMessages(raw json.RawMessage) ([]provider.Message, error) {
 		messages = append(messages, message)
 	}
 	return messages, nil
+}
+
+func responsesToolOutput(raw json.RawMessage) (string, error) {
+	var output *string
+	if err := json.Unmarshal(raw, &output); err == nil && output != nil {
+		return *output, nil
+	}
+	var parts []struct {
+		Type string  `json:"type"`
+		Text *string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parts); err != nil || parts == nil {
+		return "", fmt.Errorf("function_call_output output must be a string or an array of input_text parts")
+	}
+	texts := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part.Type != "input_text" {
+			return "", fmt.Errorf("unsupported function_call_output part type %q: only input_text is supported", part.Type)
+		}
+		if part.Text == nil {
+			return "", fmt.Errorf("function_call_output input_text requires a text string")
+		}
+		texts = append(texts, *part.Text)
+	}
+	return strings.Join(texts, "\n"), nil
 }
 
 func responsesInputMessage(item responsesInputItem) (provider.Message, error) {
@@ -1027,6 +1052,8 @@ func mapOpenAIStopReason(reason string) string {
 		return "max_tokens"
 	case "tool_calls":
 		return "tool_use"
+	case "content_filter":
+		return "refusal"
 	default:
 		return "end_turn"
 	}

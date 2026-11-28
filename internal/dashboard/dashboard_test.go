@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/omniswitch-dev/omniswitch/internal/store"
+	"github.com/omniswitch-dev/omniswitch/internal/telemetry"
 )
 
 func TestDashboardAPIRoutes(t *testing.T) {
@@ -94,6 +95,22 @@ func TestPrometheusSeparatesRollingGaugesFromProcessCounter(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "\n"+line+"\n") {
 			t.Errorf("GET /metrics missing line %q", line)
 		}
+	}
+}
+
+func TestPrometheusExposesFirstContentHistogram(t *testing.T) {
+	h := New(newDashboardTestStore(t))
+	mux := http.NewServeMux()
+	h.RegisterPrometheus(mux)
+
+	histogram := &telemetry.StreamFirstContentHistogram{}
+	h.SetStreamFirstContentHistogram(histogram)
+	histogram.Observe(250 * time.Millisecond)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "\nomniswitch_stream_first_content_seconds_count 1\n") ||
+		!strings.Contains(rec.Body.String(), "\nomniswitch_stream_first_content_seconds_sum 0.25\n") {
+		t.Fatalf("GET /metrics returned %d without first-content histogram:\n%s", rec.Code, rec.Body.String())
 	}
 }
 

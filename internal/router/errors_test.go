@@ -230,6 +230,54 @@ func TestExecuteHonorsShortRetryAfter(t *testing.T) {
 	}
 }
 
+func TestExecuteStreamRetriesBufferedProvider(t *testing.T) {
+	const hint = 20 * time.Millisecond
+	primary := &scriptedProvider{name: "primary", model: "m", script: []error{
+		&provider.UpstreamError{Op: "provider busy", StatusCode: 503, RetryAfter: hint},
+	}}
+	backup := &scriptedProvider{name: "backup", model: "m"}
+	registry := provider.NewRegistry()
+	registry.Register(primary)
+	registry.Register(backup)
+	rtr := New(registry)
+	rtr.SetRoute("m", Route{
+		Provider: "primary", Fallbacks: []string{"backup"},
+		MaxRetries: 1, RetryBackoff: "1ms", RetryCodes: []int{503},
+	})
+	var attempts []ProviderAttempt
+	ctx := WithProviderAttemptObserver(context.Background(), func(attempt ProviderAttempt) {
+		attempts = append(attempts, attempt)
+	})
+	started := time.Now()
+	chunks, meta, err := rtr.ExecuteStream(ctx, provider.ChatRequest{Model: "m"}, "")
+	if err != nil {
+		t.Fatalf("ExecuteStream() error = %v", err)
+	}
+	if count, err := collect(t, chunks); count == 0 || err != nil {
+		t.Fatalf("replayed chunks = %d, stream error = %v", count, err)
+	}
+	if meta.Provider != "primary" || meta.Retries != 1 || meta.Fallback {
+		t.Fatalf("metadata = %+v, want primary success after one retry", meta)
+	}
+	if primary.callCount() != 2 || backup.callCount() != 0 {
+		t.Fatalf("calls: primary = %d, backup = %d; want 2, 0", primary.callCount(), backup.callCount())
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("attempts = %+v, want two primary attempts", attempts)
+	}
+	for i, event := range attempts {
+		if event.Provider != "primary" || event.Stream || event.Fallback || event.Retry != i {
+			t.Fatalf("attempt %d = %+v, want buffered primary attempt", i, event)
+		}
+	}
+	if attempts[0].Status != "error" || attempts[0].StatusCode != 503 || attempts[1].Status != "ok" {
+		t.Fatalf("attempts = %+v, want 503 then success", attempts)
+	}
+	if elapsed := attempts[1].Start.Sub(started); elapsed < hint {
+		t.Fatalf("retry started after %v, want at least %v", elapsed, hint)
+	}
+}
+
 func TestExecuteLongRetryAfterFallsBack(t *testing.T) {
 	primary := &scriptedProvider{name: "primary", model: "m", script: []error{
 		&provider.UpstreamError{Op: "primary error", StatusCode: 429, RetryAfter: time.Hour},

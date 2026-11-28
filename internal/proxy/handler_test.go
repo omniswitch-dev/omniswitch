@@ -149,6 +149,9 @@ func TestHandlerStreamsSSEFromUpstream(t *testing.T) {
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Header().Get("Content-Type"), "text/event-stream") || recorder.Header().Get("Mcp-Session-Id") != "session-1" || !strings.Contains(recorder.Body.String(), "event: message") {
 		t.Fatalf("status/headers/body = %d/%v/%q, want SSE response", recorder.Code, recorder.Header(), recorder.Body.String())
 	}
+	if got := recorder.Result().Header.Get("X-Accel-Buffering"); got != "no" {
+		t.Fatalf("X-Accel-Buffering = %q, want no for SSE", got)
+	}
 }
 
 func TestHandlerForwardsOIDCBearerOnlyWhenConfigured(t *testing.T) {
