@@ -29,20 +29,15 @@ changes.
 
 ## Working on an assignment
 
-1. On a setup-only run, inspect default branches and open pull requests. Report
-   your team, a small first task with an acceptance check, any overlap, and any
-   repository you cannot access.
-2. On an implementation run, continue the existing assignment if unfinished.
-   Otherwise check the current default branch and open pull requests, then take
-   one approved issue in your area. If there is no ready issue, suggest one
-   and stop.
-3. Start new implementation work in an isolated worktree from the current
-   default branch. Keep the change small enough to verify with focused tests.
-   If it grows, report what remains and suggest a smaller next step.
-4. Report the issue, changed files or diff, worktree location if available,
-   tests and results, and any handoff. Keep scheduled changes available for
-   review. Get explicit authorization before pushing, opening a pull request,
-   merging, publishing, or deploying.
+Read [Agent coordination](docs/AGENT_COORDINATION.md) before selecting or editing
+a task. Scheduled runs can inspect the repositories and prepare local changes
+within an approved assignment or exclusive lane. A task with unclear ownership,
+shared contracts, or production effects needs a maintainer decision before
+implementation.
 
-For a new chat or scheduled task, include your team number, a link to this
-guide, and whether the run is setup-only or authorized for implementation.
+Report the task, base commit, diff or worktree, tests, and any handoff. Keep
+the result local for review. Remote writes and releases require approval
+for the reviewed change.
+
+Each chat or scheduled task should include its team number and authorization
+scope. The team number identifies ownership. It grants no repository permission.
