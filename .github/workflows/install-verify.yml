@@ -123,13 +123,32 @@ jobs:
     name: Homebrew
     needs: resolve
     runs-on: macos-latest
-    # Prereleases are not published to the tap (latest/Homebrew only track
-    # stable, see docs/RELEASES.md), so this is expected to have nothing to
-    # install for a beta tag; don't fail the whole workflow on that.
-    continue-on-error: ${{ needs.resolve.outputs.is_prerelease == 'true' }}
+    # Prereleases must not advance the stable tap. Do not mistake a
+    # successful test of the previous stable formula for beta verification.
+    if: needs.resolve.outputs.is_prerelease != 'true'
+    timeout-minutes: 15
     steps:
       - name: brew install
         run: brew install omniswitch-dev/tap/omniswitch
+
+      - name: Verify tap installed the requested release
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          installed=$(brew list --versions omniswitch-dev/tap/omniswitch)
+          if [[ "${installed##* }" != "$EXPECTED_VERSION" ]]; then
+            echo "::error::Homebrew formula did not install ${EXPECTED_VERSION}; found: ${installed}"
+            exit 1
+          fi
+          prefix=$(brew --prefix omniswitch-dev/tap/omniswitch)
+          actual=$("$prefix/bin/omniswitch" version)
+          if [[ "$actual" != "omniswitch version ${EXPECTED_VERSION} "* ]]; then
+            echo "::error::Expected Homebrew to install ${EXPECTED_VERSION}; got: ${actual}"
+            exit 1
+          fi
+          "$prefix/bin/omniswitch-policy" --help >/dev/null
 
       - name: brew test
         run: brew test omniswitch-dev/tap/omniswitch

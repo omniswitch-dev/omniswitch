@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verifies that an OmniSwitch binary can be installed (or is already built),
-# started with just an API key, and answers health/readiness/models requests.
+# started with just an API key, and serves health, readiness, models and the dashboard.
 #
 # Two modes:
 #   1. Local development: set OMNISWITCH_BIN to a binary you already built
@@ -201,6 +201,11 @@ if [ -n "${VERSION_PID}" ]; then
     cat "${VERSION_LOG}"
     if [ "${VERSION_RC}" -ne 0 ]; then
         fail "'${BIN} version' exited ${VERSION_RC} (expected 0)."
+    elif [ -n "${OMNISWITCH_VERSION:-}" ]; then
+        expected_version="${OMNISWITCH_VERSION#v}"
+        if [[ "$(head -n 1 "${VERSION_LOG}")" != "omniswitch version ${expected_version} "* ]]; then
+            fail "Installed binary version does not match ${OMNISWITCH_VERSION}."
+        fi
     fi
 else
     cat "${VERSION_LOG}"
@@ -208,11 +213,11 @@ fi
 
 # --- Start the server --------------------------------------------------------
 
-echo "==> Starting: OPENAI_API_KEY=dummy ${BIN} serve (listening on :${PORT})"
+echo "==> Starting: OPENAI_API_KEY=dummy ${BIN} serve (listening on 127.0.0.1:${PORT})"
 (
     cd "${WORKDIR}"
     OPENAI_API_KEY="dummy" \
-    OMNISWITCH_LISTEN=":${PORT}" \
+    OMNISWITCH_LISTEN="127.0.0.1:${PORT}" \
     OMNISWITCH_DATA="${WORKDIR}/data" \
     OMNISWITCH_AUTH="false" \
     OMNISWITCH_MCP_ENABLED="false" \
@@ -229,7 +234,7 @@ while [ "${SECONDS}" -lt "${DEADLINE}" ]; do
         fail "server process exited before becoming healthy; see log below"
         break
     fi
-    if curl -fsS -o /dev/null "${BASE_URL}/healthz" 2>/dev/null; then
+    if curl -fsS --max-time 2 -o /dev/null "${BASE_URL}/healthz" 2>/dev/null; then
         UP=1
         break
     fi
@@ -246,7 +251,7 @@ check_endpoint() {
     local path="$1"
     local url="${BASE_URL}${path}"
     local code
-    code=$(curl -s -o "${WORKDIR}/last_response.txt" -w '%{http_code}' "${url}" 2>/dev/null) || code="000"
+    code=$(curl -s --max-time 5 -o "${WORKDIR}/last_response.txt" -w '%{http_code}' "${url}" 2>/dev/null) || code="000"
     if [ "${code}" = "200" ]; then
         echo "OK    ${path} -> 200"
     else
@@ -261,6 +266,10 @@ if [ "${UP}" -eq 1 ]; then
     check_endpoint "/healthz"
     check_endpoint "/readyz"
     check_endpoint "/v1/models"
+    check_endpoint "/"
+    if ! grep -Fq 'id="dashboard-theme"' "${WORKDIR}/last_response.txt"; then
+        fail "Expected dashboard theme control in the installed gateway's HTML."
+    fi
 fi
 
 echo "----- server log -----"

@@ -6,6 +6,15 @@ The format is based on Keep a Changelog, and this project follows semantic versi
 
 ## [Unreleased]
 
+### Dashboard and first-run installation
+
+- The embedded dashboard matches the website branding and remembers the
+  selected Dark, Light or System theme.
+- `omniswitch demo` shows primary success, a simulated 503 with backup
+  failover, and primary recovery using local mock providers without API keys.
+- Test the packaged Linux and macOS binaries before tagging, and require the
+  Homebrew tap to install the exact stable release after publishing.
+
 ### Model failover
 
 - Set `fallback_targets` to try ordered provider and model pairs behind a single

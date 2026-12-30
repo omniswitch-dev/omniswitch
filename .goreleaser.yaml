@@ -121,7 +121,8 @@ brews:
     homepage: https://omniswitch.dev
     description: Open-source AI gateway, guardrail, and agent-protocol layer
     license: Apache-2.0
-    skip_upload: "{{ .Prerelease }}"
+    # Skip tap publication for any SemVer prerelease.
+    skip_upload: auto
     install: |
       bin.install("omniswitch")
       bin.install("omniswitch-policy")
@@ -173,6 +174,7 @@ docker_manifests:
 
 release:
   draft: false
+  prerelease: auto
   mode: replace
   header: |
     ## OmniSwitch {{ .Tag }}

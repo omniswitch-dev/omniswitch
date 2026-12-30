@@ -11,6 +11,23 @@ OmniSwitch follows [SemVer](https://semver.org/) with beta-specific caveats whil
 - **`latest` and Homebrew track stable only.** The `ghcr.io/omniswitch-dev/omniswitch:latest` image tag and the `omniswitch-dev/tap` Homebrew formula only ever point at the most recent non-prerelease (stable) tag. To try a beta via Docker, pull the exact tag (e.g. `ghcr.io/omniswitch-dev/omniswitch:0.2.0-beta.1`).
 - **Config `apiVersion` is additive-only during beta.** Fields may be added to `omniswitch.dev/v1` `GatewayConfig` during the beta, but existing fields will not be removed or renamed, and defaults will not change in a way that silently alters behavior. Any exception is called out explicitly in `CHANGELOG.md` and release notes.
 
+## Before tagging
+
+1. Check that **CI** and **CI extras** pass at the exact release commit. The
+   snapshot must verify all archives and SBOMs and install the Linux and both
+   macOS candidates, including the runtime dashboard and key-free failover demo.
+2. Use a prerelease such as `v0.2.0-beta.1` first when shipping compatibility
+   changes. GoReleaser marks it as a GitHub prerelease and publishes versioned
+   artifacts without advancing the Homebrew formula or the container `latest`.
+3. After the beta's post-release install checks pass and the upgrade notes are
+   reviewed, promote by tagging the tested commit (or a re-tested newer commit)
+   with the stable version. Confirm `TAP_GITHUB_TOKEN` can write the tap before
+   tagging: the release job generates the Homebrew formula from the actual
+   stable archives and their checksums. Do not manually bump it in advance.
+4. Confirm the full Release workflow passed, the default installer resolves
+   the stable tag, and Homebrew installed that same version. If a release
+   reached users and failed verification, follow the rollback procedure below.
+
 ## Verifying a release
 
 Starting with v0.2.0, releases publish keyless cosign signatures for `checksums.txt` (`checksums.txt.sig` and `checksums.txt.pem`), a Syft SPDX JSON SBOM per archive, signed multi-arch image manifests, and GitHub build-provenance attestations for the archives, checksums, and image. Older releases may provide checksums only.
@@ -79,7 +96,7 @@ Maintainers use this structure for every tagged release (see past releases for e
 
 ## Install
 - Binary: `curl -fsSL https://raw.githubusercontent.com/omniswitch-dev/omniswitch/main/install.sh | sh`
-  (for a beta: `OMNISWITCH_VERSION=<tag> curl -fsSL .../install.sh | sh`)
+  (for a beta: `curl -fsSL .../install.sh | OMNISWITCH_VERSION=<tag> sh`)
 - Docker: `docker run -p 8080:8080 -e OPENAI_API_KEY=... ghcr.io/omniswitch-dev/omniswitch:<tag>`
 - Homebrew (stable releases only): `brew install omniswitch-dev/tap/omniswitch`
 
