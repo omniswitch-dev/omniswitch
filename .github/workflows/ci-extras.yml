@@ -64,6 +64,46 @@ jobs:
       - name: Check archive names and one SPDX SBOM per archive
         run: scripts/verify-release-artifacts.sh dist
 
+      - name: Upload unsigned native install candidates
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-install-candidates
+          path: |
+            dist/checksums.txt
+            dist/omniswitch_*_linux_amd64.tar.gz
+            dist/omniswitch_*_darwin_amd64.tar.gz
+            dist/omniswitch_*_darwin_arm64.tar.gz
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  candidate-install:
+    name: Candidate install (${{ matrix.name }})
+    needs: release-snapshot
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-amd64, runner: ubuntu-latest }
+          - { name: darwin-amd64, runner: macos-15-intel }
+          - { name: darwin-arm64, runner: macos-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Download the snapshot archives and checksums
+        uses: actions/download-artifact@v8
+        with:
+          name: native-install-candidates
+          path: ${{ runner.temp }}/native-install-candidates
+
+      - name: Install and exercise the native binary without publishing
+        env:
+          ARCHIVE_DIR: ${{ runner.temp }}/native-install-candidates
+        run: scripts/verify-release-candidate.sh "$ARCHIVE_DIR" "${{ matrix.name }}"
+
   gitleaks:
     name: Scan secrets with the pinned gitleaks CLI
     runs-on: ubuntu-latest

@@ -125,9 +125,9 @@ main() {
         *) echo "Note: ${INSTALL_DIR} is not on your PATH." ;;
     esac
     echo
-    echo "Quickstart: OPENAI_API_KEY=sk-... omniswitch serve"
-    echo "Authentication is off by default, so the gateway then listens on"
-    echo "127.0.0.1:8080 only. To turn it on, set OMNISWITCH_AUTH=true and"
+    echo "Quickstart (loopback only, compatible with older releases):"
+    echo "  OMNISWITCH_LISTEN=127.0.0.1:8080 OMNISWITCH_MCP_ENABLED=false OPENAI_API_KEY=sk-... omniswitch serve"
+    echo "To enable authentication, set OMNISWITCH_AUTH=true and"
     echo "OMNISWITCH_BOOTSTRAP_API_KEY=\$(openssl rand -hex 32) for the first start."
 }
 

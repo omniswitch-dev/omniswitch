@@ -63,7 +63,13 @@ these traces in your own dashboard.
 
 ## Quickstart
 
-Install the latest release:
+The install script and Homebrew follow the [latest stable release](https://github.com/omniswitch-dev/omniswitch/releases/latest).
+The refreshed dashboard, `demo`, and `doctor` belong to the v0.2.0 release line.
+If the stable package is older, use the source preview below.
+
+### Stable install
+
+Install with the script:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/omniswitch-dev/omniswitch/main/install.sh | sh
@@ -75,17 +81,22 @@ Or via Homebrew:
 brew install omniswitch-dev/tap/omniswitch
 ```
 
-Run it:
+Run it locally, including with older stable packages:
 
 ```bash
-OPENAI_API_KEY=sk-... omniswitch serve
+OMNISWITCH_LISTEN=127.0.0.1:8080 OMNISWITCH_MCP_ENABLED=false OPENAI_API_KEY=sk-... omniswitch serve
 ```
 
-Build and run from source:
+### Preview the current dashboard from source
+
+With Go 1.26 or newer, run the built-in demo without provider credentials or
+start the gateway with a provider key:
 
 ```bash
 git clone https://github.com/omniswitch-dev/omniswitch.git
 cd omniswitch
+go run ./cmd/gateway demo
+# To open the dashboard and send real requests:
 OPENAI_API_KEY=sk-... go run ./cmd/gateway serve
 ```
 
@@ -94,7 +105,8 @@ The gateway starts on `http://localhost:8080` and serves the dashboard at
 **Theme** to switch to Light or follow your system setting. Your browser
 remembers your choice.
 
-In a second terminal, check setup and make your first request:
+In a second terminal, check setup (`go run ./cmd/gateway doctor` for a source build)
+and make your first request:
 
 ```bash
 omniswitch doctor
@@ -109,7 +121,7 @@ pricing. Open the dashboard's Playground to try prompts and inspect requests.
 For existing apps, use the [standard SDK examples](docs/AGENT_WORKFLOWS.md) with
 your gateway URL and key; no OmniSwitch-specific SDK is required.
 
-Authentication is **off by default**. With auth off and no listen address
+For v0.2.0 and newer, authentication is **off by default**. With auth off and no listen address
 configured, the gateway listens on `127.0.0.1:8080` only, so it is reachable
 from the same machine and nowhere else. To accept traffic from other hosts,
 turn on authentication and give the first start a bootstrap admin key:
